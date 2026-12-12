@@ -127,7 +127,7 @@ function people() {
 }
 
 function reminders() {
-  if (notes.length === 1) return openMessage(notes[0].target_message_id, true)
+  if (notes.length === 1) return openMessage(notes[0].target_message_id, $('mentions'))
   const list = showSheet('提到我')
   if (!notes.length) list.append(el('p', 'empty', '还没有人提到你'))
   for (const note of notes.toReversed()) {
@@ -136,7 +136,7 @@ function reminders() {
     const button = el('button', 'notice')
     button.append(avatar(item), el('p', '', item.display_name + ' · ' + (item.text || '图片')),
       el('span', 'muted', '#' + item.seq + (note.handled ? ' 已处理' : '')))
-    button.onclick = () => { sheet.close(); openMessage(item.message_id, true) }
+    button.onclick = () => { sheet.close(); openMessage(item.message_id, $('mentions')) }
     list.append(button)
   }
 }
@@ -252,7 +252,7 @@ function quote(item) {
   const label = summary(content, item, true)
   button.append(content)
   button.setAttribute('aria-label', `查看引用的第 ${item.seq} 条，${label}`)
-  button.onclick = () => openMessage(item.message_id, false)
+  button.onclick = () => openMessage(item.message_id, button)
   return button
 }
 
@@ -281,18 +281,23 @@ function marker(text) {
   return node
 }
 
-function drawList() {
+function drawList(start) {
   const content = document.createDocumentFragment()
-  let date = ''
-  for (const item of items) {
+  let date = start ? day.format(new Date(items[start - 1].created_at)) : ''
+  for (const item of items.slice(start)) {
     const current = day.format(new Date(item.created_at))
     if (item.seq === room.cursor_seq + 1 && room.cursor_seq) content.append(marker(current))
     else if (date !== current) content.append(el('div', 'day', current))
     content.append(article(item))
     date = current
   }
-  content.append(el('p', 'end', '已到最新消息'))
-  stream.replaceChildren(content)
+  if (start) {
+    // Insert before the end label so existing controls and images stay mounted.
+    stream.lastElementChild.before(content)
+  } else {
+    content.append(el('p', 'end', '已到最新消息'))
+    stream.replaceChildren(content)
+  }
 }
 
 function jumpToBookmark() {
@@ -345,18 +350,21 @@ function restorePosition({ y, item, offset }) {
   }
 }
 
-function replies() {
+function replies(start = 0) {
   const list = $('replies')
   if (!list || !focused) return
-  const children = items.filter(item => item.reply_to === focused)
+  if (!start) list.replaceChildren()
+  const children = items.slice(start).filter(item => item.reply_to === focused)
   if (!children.length) return
-  list.replaceChildren(el('h3', 'kicker', '回复 · ' + children.length))
+  if (!list.firstElementChild) list.append(el('h3', 'kicker'))
   for (const child of children) list.append(article(child, { quoted: null }))
+  list.firstElementChild.textContent = '回复 · ' + (list.childElementCount - 1)
 }
 
-async function openMessage(id, mentioned) {
+async function openMessage(id, trigger) {
   const request = ++requestId
-  const origin = saved ?? position()
+  const mentioned = trigger === $('mentions')
+  const origin = saved ?? { ...position(), trigger }
   try {
     const { message, quoted } = await api('message', { message_id: id })
     if (request !== requestId || stopped) return
@@ -387,6 +395,17 @@ async function openMessage(id, mentioned) {
   }
 }
 
+function restoreFocus(trigger) {
+  // A bookmark or seat change can rebuild the list while detail is open.
+  // Identify the row that owns the button, even when several rows quote one message.
+  if (!trigger.isConnected) {
+    const id = trigger.closest('article')?.dataset.message
+    const row = id && stream.querySelector(`article[data-message="${CSS.escape(id)}"]`)
+    trigger = row?.querySelector(trigger.matches('.quote') ? '.quote' : 'button.media') ?? stream
+  }
+  trigger.focus({ preventScroll: true })
+}
+
 function back() {
   requestId++
   focused = null
@@ -396,8 +415,8 @@ function back() {
   $('status').hidden = false
   stream.inert = false
   restorePosition(saved)
+  restoreFocus(saved.trigger)
   saved = null
-  stream.focus({ preventScroll: true })
   movement()
 }
 
@@ -411,7 +430,7 @@ async function refresh() {
     const first = !room
     const changed = !first && room.self.seat_epoch !== next.self.seat_epoch
     const replace = first || changed || room.cursor_seq !== next.cursor_seq
-    const redraw = replace || next.last_seq !== items.at(-1)?.seq
+    const start = replace ? 0 : items.length
     const updatePeople = first || JSON.stringify(room.members) !== JSON.stringify(next.members)
     const updateHeader = updatePeople || JSON.stringify(notes) !== JSON.stringify(notifications)
     const list = replace ? [] : items.slice()
@@ -423,7 +442,7 @@ async function refresh() {
     if (stopped) return
     if (changed) {
       lightbox.close()
-      if (saved) back()
+      requestId++
     }
     room = next
     notes = notifications
@@ -432,12 +451,15 @@ async function refresh() {
     if (first) gate(false)
     if (updateHeader) header()
     if (updatePeople && sheet.open) sheet.close()
-    if (redraw) {
+    if (replace || items.length > start) {
       const y = stream.scrollTop
-      drawList()
+      const active = replace && stream.contains(document.activeElement) && document.activeElement
+      drawList(start)
       if (first) jumpToBookmark()
       else stream.scrollTop = y
-      if (focused) replies()
+      if (active) restoreFocus(active)
+      if (changed && saved) back()
+      if (focused) replies(start)
       movement()
     }
   } catch {
