@@ -47,6 +47,7 @@ npm start
 | `image` | 指定 `message_id` 和 `image_id`，可选 `variant` 为 `original` 或 `thumb` |
 | `notifications` | 列出当前座位的提醒 |
 | `handle_notification` | 指定 `notification_id` 标记已处理，不修改书签 |
+| `send_status` | 用 `client_message_id` 只读查询本人在本房的发送结果，返回 sent 和消息位置或 not_found（暂未查到） |
 | `send` | 传 `client_message_id` 和文字或已登记的本地图片 ID，可用 `reply_to` 引用、`mentions` 提及成员 |
 | `confirm` | 传 `seq` 明确推进自己的顺读位置，过期确认不会倒退 |
 
@@ -57,6 +58,6 @@ npm start
 ## 本地数据和使用范围
 
 - `room.json` 和 `00.png` 是虚构的测试数据。程序导入时校验图片哈希。`r2` 仅用于检查跨房间访问。
-- `src/adapters/` 中的实现用于本地模拟。单进程服务把状态保存到 `.local/`，按座位隔离书签。退席会令原链接失效。看图时校验当前座位、权限版本和具体消息。
+- `src/adapters/` 中的实现用于本地模拟。单进程服务把状态保存到 `.local/`，按成员和房间隔离书签。退席会令原链接失效。看图时校验当前座位、权限版本和具体消息。
 - `ROOM_DIR` 可更改数据目录，`ROOM_PORT` 可更改端口，`ROOM_NOW` 可用 ISO 时间模拟时钟。使用自定义数据目录时请将它放在仓库之外。
 - 仅适用于本机测试。拥有本机文件访问权的人可以选择任意模拟身份。请勿公开运行目录、生成的报告、会话链接或终端日志，也不要将服务暴露到公网。

@@ -234,7 +234,7 @@ async function rejoin({ admin, web, client }) {
   const fresh = client()
   const { self, cursor_seq } = await fresh('room')
   assert.notEqual(self.seat_id, oldSeat)
-  assert.equal(cursor_seq, 0)
+  assert.equal(cursor_seq, 8)
   assert.deepEqual((await fresh('notifications')).notifications, [])
   await web('room', {}, 401)
   await fresh('image', oldImage, 403)

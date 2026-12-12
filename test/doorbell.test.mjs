@@ -29,7 +29,7 @@ async function setup(t) {
     app = await start({ dir, port: 0 })
   }
   await restart()
-  const session = (id, mode = 'mcp') => ({ url: app.url, token: app.token(id, mode) })
+  const session = (id, mode = 'mcp', roomId = 'r1') => ({ url: app.url, token: app.token(id, mode, roomId) })
   async function api(id, name, data = {}, status = 200, mode = 'mcp') {
     const admin = id === 'admin'
     const token = admin ? readSessions(dir).admin : session(id, mode).token
@@ -217,3 +217,77 @@ for (const mention of [false, true]) {
       assert.equal((await api('dragon', 'messages')).messages[0].seq, 9)
     })
 }
+
+test('换座保留书签，旧铃作废，新回复、点名和组合各响一次', async t => {
+  const { api, bridge, restart, state } = await setup(t)
+  const who = { member_id: 'dragon' }
+  const reply = { client_message_id: 'old', reply_to: 'm008', text: '在吗' }
+  const old = await api('cat', 'send', reply)
+  await api('admin', 'leave', who)
+  await api('cat', 'send', { ...reply, client_message_id: 'away' })
+  await api('cat', 'send', { ...shout, reply_to: null }, 403)
+  await api('admin', 'join', { ...who, display_name: '青龙' })
+  await restart()
+  const resume = async () => {
+    const page = await api('dragon', 'messages', { limit: 1 })
+    assert.deepEqual([page.cursor_seq, page.messages[0].seq], [8, 9])
+  }
+  await resume()
+  const dragon = await bridge('dragon')
+  assert.deepEqual(await api('cat', 'send', reply), old)
+  assert.deepEqual(state().notification_outbox.map(n => n.status), ['superseded'])
+  assert.deepEqual(dragon.events, [])
+  for (const [id, quote, mention] of [['reply', true, false], ['mention', false, true], ['both', true, true]]) {
+    const input = { client_message_id: id, text: mention ? '@青龙' : '还在吗',
+      reply_to: quote ? 'm008' : null, mentions: mention ? ['dragon'] : [] }
+    const { message } = await api('cat', 'send', input)
+    await api('cat', 'send', input)
+    assert.equal(state().notification_outbox.at(-1).target_message_id, message.message_id)
+    await until(() => state().notification_outbox.at(-1).status === 'delivered')
+    const event = dragon.events.at(-1)
+    assert.equal(event.target_message_id, message.message_id)
+    await api('dragon', 'handle_notification', { notification_id: event.notification_id })
+  }
+  assert.equal(dragon.events.length, 3)
+  assert.equal((await api('dragon', 'notifications')).notifications.length, 3)
+  await resume()
+})
+
+test('MCP send_status isolates sender and room, never resends, survives sender re-entry', async t => {
+  const { api, session, state, bridge, restart } = await setup(t)
+  const cat = { member_id: 'cat' }
+  await api('admin', 'join', { ...cat, room_id: 'r2' })
+  const dragon = await bridge('dragon')
+  const key = { client_message_id: 'keys' }
+  const input = { ...key, text: '钥匙挂好了', mentions: ['dragon'] }
+  const { message } = await api('cat', 'send', input)
+  await until(() => state().notification_outbox[0].status === 'delivered')
+  const before = state()
+  const status = (id, room_id) => withMcp(session(id, 'mcp', room_id), async ({ call }) => {
+    const result = await call('send_status', { room_id, ...key })
+    assert.ok(!result.isError)
+    return result.structuredContent
+  })
+  const found = { status: 'sent', message_id: message.message_id, seq: message.seq }
+  assert.deepEqual(await status('cat', 'r2'), { status: 'not_found' })
+  assert.deepEqual(await status('dragon', 'r1'), { status: 'not_found' })
+  assert.deepEqual(await status('cat', 'r1'), found)
+  await api('cat', 'send_status', key, 403, 'web')
+  await api('cat', 'send_status', { ...key, member_id: 'dragon' }, 400)
+  assert.deepEqual(state(), before)
+  await api('admin', 'leave', cat)
+  await api('admin', 'join', { ...cat, can_speak: false })
+  assert.deepEqual(await api('cat', 'send_status', key), found)
+  await api('cat', 'send', input, 403)
+  await api('admin', 'change', { ...cat, can_read: false })
+  await api('cat', 'send_status', key, 403)
+  await api('admin', 'change', { ...cat, can_read: true, can_speak: true })
+  assert.deepEqual((await api('cat', 'send', input)).message, message)
+  await api('cat', 'send', { ...input, text: '不同内容' }, 409)
+  assert.equal(dragon.events.length, 1)
+  await dragon.stop()
+  await restart()
+  assert.deepEqual(await status('cat', 'r1'), found)
+  for (const k of ['messages', 'notifications', 'notification_outbox', 'receipts'])
+    assert.deepEqual(state()[k], before[k])
+})

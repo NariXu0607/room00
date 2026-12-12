@@ -5,7 +5,7 @@ import { check, fields, isId } from './validation.mjs'
 // Test replacement for message history, mentions and explicit reading progress.
 export function conversationAdapter({ state, seats, actor, authorize, timestamp }) {
   const { room_id, seat_id, member_id } = actor
-  const cursor = state.cursors.find(c => c.room_id === room_id && c.seat_id === seat_id)
+  const cursor = state.cursors.find(c => c.room_id === room_id && c.member_id === member_id)
   const cursor_seq = cursor?.cursor_seq ?? 0
   const last_seq = state.messages.findLast(m => m.room_id === room_id)?.seq ?? 0
 
@@ -49,7 +49,7 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     check(Number.isSafeInteger(seq) && seq >= 0 && seq <= last_seq)
     if (seq > cursor_seq) {
       if (cursor) cursor.cursor_seq = seq
-      else state.cursors.push({ room_id, seat_id, cursor_seq: seq })
+      else state.cursors.push({ room_id, member_id, cursor_seq: seq })
     }
     return { cursor_seq: Math.max(cursor_seq, seq) }
   }
@@ -71,6 +71,20 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     return { notification }
   }
 
+  function receiptFor(client_message_id) {
+    return state.receipts.find(r => r.room_id === room_id && r.member_id === member_id &&
+      r.client_message_id === client_message_id)
+  }
+
+  function sendStatus(args) {
+    fields(args, ['room_id', 'client_message_id'])
+    check(isId(args.client_message_id))
+    const receipt = receiptFor(args.client_message_id)
+    if (!receipt) return { status: 'not_found' }
+    const { message_id, seq } = original(receipt.message_id)
+    return { status: 'sent', message_id, seq }
+  }
+
   function send(args) {
     authorize('speak')
     fields(args, ['room_id', 'client_message_id', 'text', 'reply_to', 'image_id', 'mentions'])
@@ -80,8 +94,7 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     check((reply_to === null || isId(reply_to)) && (image_id === null || isId(image_id)))
     check(Array.isArray(mentions) && mentions.every(isId) && new Set(mentions).size === mentions.length)
 
-    const receipt = state.receipts.find(r => r.room_id === room_id && r.seat_id === seat_id &&
-      r.client_message_id === client_message_id)
+    const receipt = receiptFor(client_message_id)
     if (receipt) {
       const prev = original(receipt.message_id)
       check(prev.text === text && prev.reply_to === reply_to && prev.image_id === image_id &&
@@ -99,7 +112,7 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     if (reply_to) {
       const parent = original(reply_to)
       const author = seats.active(parent.sender_id, room_id)
-      if (author && author.seat_id === parent.sender_seat_id && author.can_read &&
+      if (author && seats.can(parent.sender_id, room_id, 'read_room').ok &&
           author.member_id !== member_id && !mentions.includes(author.member_id)) {
         recipients.push(author)
       }
@@ -109,7 +122,7 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
       message_id, room_id, seq: last_seq + 1, sender_id: member_id, sender_seat_id: seat_id,
       text, reply_to, mentions: [...mentions], image_id, created_at: timestamp()
     })
-    state.receipts.push({ room_id, seat_id, client_message_id, message_id })
+    state.receipts.push({ room_id, member_id, seat_id, client_message_id, message_id })
     for (const recipient of recipients) {
       const notice = {
         notification_id: randomUUID(), room_id, recipient_id: recipient.member_id,
@@ -122,5 +135,5 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     return { message: original(message_id) }
   }
 
-  return { cursor_seq, last_seq, messages, message, confirm, notifications, handleNotification, send }
+  return { cursor_seq, last_seq, messages, message, confirm, notifications, handleNotification, sendStatus, send }
 }

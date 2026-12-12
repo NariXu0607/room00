@@ -43,7 +43,7 @@ test('MCP stdio · 握手、工具发现、引用定位、读图和显式确认'
   await as('dragon', async ({ ok, call, tools, trace }) => {
     assert.deepEqual(trace.map(item => item.request.method), ['initialize', 'notifications/initialized', 'tools/list'])
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
-      'confirm', 'handle_notification', 'image', 'message', 'messages', 'notifications', 'room', 'send'
+      'confirm', 'handle_notification', 'image', 'message', 'messages', 'notifications', 'room', 'send', 'send_status'
     ])
     const info = await ok('room')
     assert.equal(info.cursor_seq, 8)

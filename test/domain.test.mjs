@@ -77,7 +77,7 @@ test('顺读只接受有效的显式确认，翻页和处理提醒不推进，�
   assert.equal(next.messages[0].seq, 10)
 })
 
-test('同一个发送请求在不同座位相互独立，房内顺序递增，消息 ID 在两房间唯一', t => {
+test('发送请求按成员和房间隔离，换座仍认回原话，房内顺序递增，消息 ID 在两房间唯一', t => {
   const { db, as, call } = setup(t)
   const nextRoom = as('r2-dragon-1', 'r2')
   const first = call('send', fixture.send_input).message
@@ -87,12 +87,13 @@ test('同一个发送请求在不同座位相互独立，房内顺序递增，�
   const newSeat = db.join(dragon)
   const current = as(newSeat.seat_id)
   const fourth = current('send', fixture.send_input).message
-  assert.deepEqual([first.seq, second.seq, third.seq, fourth.seq], [90, 91, 2, 92])
+  assert.deepEqual([first.seq, second.seq, third.seq, fourth.seq], [90, 91, 2, 90])
+  assert.deepEqual(fourth, first)
   const history = current('messages', { after_seq: 0, limit: 100 }).messages
   assert.ok(history.every((m, i) => m.seq === i + 1))
   const all = history.concat(nextRoom('messages').messages)
   assert.equal(new Set(all.map(m => m.message_id)).size, all.length)
-  assert.equal(current('room').cursor_seq, 0)
+  assert.equal(current('room').cursor_seq, 8)
 })
 
 test('错误请求既不消耗顺序号也不产生部分提醒，外部值无法篡改已保存记录', t => {
@@ -124,4 +125,23 @@ test('图票过期、签名损坏、变更后再恢复原权限均须重新申�
   tick(5 * 60_000)
   denied(refreshed)
   assert.ok(call('image', request()).data)
+})
+
+test('旧快照合并同房历史座位进度，保留旧回执，不复活旧座', t => {
+  const { options, db, call } = setup(t)
+  const input = { room_id: 'r1', client_message_id: 'legacy', text: '晚安' }
+  const sent = call('send', input)
+  db.leave(dragon)
+  const fresh = db.join(dragon)
+  const path = join(options.dir, 'room-state.json')
+  const legacy = JSON.parse(readFileSync(path))
+  delete legacy.receipts[0].member_id
+  legacy.cursors = [['r1-dragon-1', 8], [fresh.seat_id, 2], ['r2-dragon-1', 1]]
+    .map(([seat_id, cursor_seq]) => ({ room_id: seat_id.startsWith('r2') ? 'r2' : 'r1', seat_id, cursor_seq }))
+  writeFileSync(path, JSON.stringify(legacy))
+  const restored = createDomain(options)
+  assert.equal(restored.call(fresh.seat_id, 'room', { room_id: 'r1' }).cursor_seq, 8)
+  assert.equal(restored.call('r2-dragon-1', 'room', { room_id: 'r2' }).cursor_seq, 1)
+  assert.throws(() => restored.call('r1-dragon-1', 'send', input), { status: 403 })
+  assert.deepEqual(restored.call(fresh.seat_id, 'send', input), sent)
 })

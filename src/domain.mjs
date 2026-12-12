@@ -74,6 +74,25 @@ function imageAction(state, actor, authorize, action, args, now) {
   return { content_type: image.content_type, data: state.blobs[image.sha256] }
 }
 
+// Legacy snapshots indexed progress and receipts by seat. Never reactivate that seat.
+// Merge progress monotonically. Keep all historical sends, earliest receipt wins.
+function upgradeHistory(state) {
+  const owners = new Map(state.seats.map(s => [s.seat_id, s]))
+  const bookmarks = new Map()
+  for (const row of [...state.cursors, ...state.receipts]) {
+    if (row.member_id != null) continue
+    const owner = owners.get(row.seat_id)
+    check(owner && owner.room_id === row.room_id, 'INVALID_HISTORY')
+    row.member_id = owner.member_id
+  }
+  for (const { room_id, member_id, cursor_seq } of state.cursors) {
+    const key = JSON.stringify([room_id, member_id])
+    if (!bookmarks.has(key) || bookmarks.get(key).cursor_seq < cursor_seq)
+      bookmarks.set(key, { room_id, member_id, cursor_seq })
+  }
+  state.cursors = [...bookmarks.values()]
+}
+
 export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..'), now = Date.now }) {
   const file = join(dir, 'room-state.json')
   const timestamp = () => new Date(now()).toISOString()
@@ -83,6 +102,8 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
     state = importSample(fixtureDir)
     save(file, state)
   }
+
+  upgradeHistory(state)
 
   function transact(operation) {
     const next = structuredClone(state)
@@ -119,6 +140,7 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
       case 'message': return chat.message(args)
       case 'notifications': return chat.notifications(args)
       case 'handle_notification': return chat.handleNotification(args)
+      case 'send_status': return chat.sendStatus(args)
       case 'send': return chat.send(args)
       case 'confirm': return chat.confirm(args)
       case 'image_ticket':

@@ -11,7 +11,7 @@ const assets = new Map([
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']]
 ])
-const read = new Set(['room', 'messages', 'message', 'notifications', 'image_ticket', 'image'])
+const read = new Set(['send_status', 'room', 'messages', 'message', 'notifications', 'image_ticket', 'image'])
 const write = new Set(['send', 'confirm', 'handle_notification'])
 const manage = new Set(['join', 'change', 'leave'])
 const headers = {
@@ -89,6 +89,7 @@ function handler(url, sessions, domain, close) {
         bells.refresh()
         return
       }
+      if (action === 'send_status' && identity.mode !== 'mcp') fail(403, 'READ_ONLY')
       if (!read.has(action) && !write.has(action)) fail(404, 'NOT_FOUND')
       if (identity.mode === 'web' && write.has(action)) fail(403, 'READ_ONLY')
       const args = await input(req)

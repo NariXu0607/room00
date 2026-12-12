@@ -30,11 +30,12 @@ const tools = [
   }, ['message_id', 'image_id']),
   tool('notifications', '查看当前座位收到的提醒。'),
   tool('handle_notification', '将自己的提醒标为已处理，书签不变。', { notification_id: id }, ['notification_id'], false),
+  tool('send_status', '只读查询自己在本房的发送记录。not_found 仅表示暂未查到，不自动重发。', { client_message_id: id }, ['client_message_id']),
   tool('send', '发送文字或本房间图片，可引用消息和按成员 ID 提及。重试时使用同一 client_message_id。', {
     client_message_id: id, text: { type: 'string', maxLength: 4096 }, image_id: nullableId,
     reply_to: nullableId, mentions: { type: 'array', items: id, uniqueItems: true }
   }, ['client_message_id'], false),
-  tool('confirm', '仅在明确顺读确认时，将当前座位书签推进至指定消息序号。', { seq }, ['seq'], false)
+  tool('confirm', '仅在明确顺读确认时，将本人在本房的书签推进至指定消息序号。', { seq }, ['seq'], false)
 ]
 
 async function post(action, args) {
