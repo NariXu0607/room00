@@ -66,7 +66,10 @@ export async function runBridge(options) {
   let backoff = 250
   while (!options.signal?.aborted) {
     try {
-      await listen({ ...options, ready() { backoff = 250; options.ready?.() } })
+      await listen({ ...options, async receive(event) {
+        await options.receive(event)
+        backoff = 250
+      } })
     } catch (e) {
       if (options.signal?.aborted) return
       if (e.status >= 400 && e.status < 500 && e.status !== 409) throw e

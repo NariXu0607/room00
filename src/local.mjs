@@ -75,6 +75,11 @@ async function main([command = 'start', arg, room]) {
   }
   if (command === 'reset') return reset()
   if (command === 'links') return links()
+  if (command === 'bell-stdio') {
+    const { stdioBridge } = await import('./bell-stdio.mjs')
+    const room_id = room || 'r1'
+    return stdioBridge({ ...localSession(arg || 'dragon', room_id), room_id })
+  }
   if (command === 'bell') {
     const { inbox, runBridge } = await import('./bridge.mjs')
     const room_id = room || 'r1'
@@ -107,7 +112,7 @@ async function main([command = 'start', arg, room]) {
     }
     return
   }
-  throw new Error('可用命令 start | stop | links | reset | join | leave | change | mcp | bell')
+  throw new Error('可用命令 start | stop | links | reset | join | leave | change | mcp | bell | bell-stdio')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

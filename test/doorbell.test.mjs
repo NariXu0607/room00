@@ -291,3 +291,110 @@ test('MCP send_status isolates sender and room, never resends, survives sender r
   for (const k of ['messages', 'notifications', 'notification_outbox', 'receipts'])
     assert.deepEqual(state()[k], before[k])
 })
+
+async function consumer(t, dir, roomId = 'r1') {
+  const { spawn } = await import('node:child_process')
+  const { createInterface } = await import('node:readline')
+  const { fileURLToPath } = await import('node:url')
+  const { once } = await import('node:events')
+  const child = spawn(process.execPath,
+    [fileURLToPath(new URL('../src/local.mjs', import.meta.url)), 'bell-stdio', 'dragon', roomId],
+    { env: { ...process.env, ROOM_DIR: dir }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const exit = once(child, 'exit')
+  t.after(async () => { child.kill(); await exit })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  async function next() {
+    const frame = await lines.next()
+    assert.equal(frame.done, false)
+    return JSON.parse(frame.value)
+  }
+  assert.deepEqual(await next(), { type: 'ready', room_id: roomId })
+  return { next, exit, kill: () => child.kill('SIGKILL'), close: () => child.stdin.end(),
+    ack: id => child.stdin.write(JSON.stringify({ type: 'accepted', notification_id: id }) + '\n') }
+}
+
+test('stdio: crash before acceptance, replay, durable dedup and explicit receipt', { timeout: 12000 }, async t => {
+  const { dir, api, state, restart, session } = await setup(t)
+  const first = await consumer(t, dir)
+  await api('cat', 'send', shout)
+  const original = await first.next()
+  assert.equal(original.type, 'wake')
+  assert.equal(state().notification_outbox[0].status, 'pending')
+  first.kill()
+  await first.exit
+  await restart()
+  const second = await consumer(t, dir)
+  const replay = await second.next()
+  assert.deepEqual(replay, original)
+  const received = []
+  inbox(dir, e => received.push(e))(replay)
+  second.close()
+  await second.exit
+  assert.equal(state().notification_outbox[0].status, 'pending')
+  await restart()
+  const third = await consumer(t, dir)
+  const again = await third.next()
+  assert.deepEqual(again, original)
+  inbox(dir, e => received.push(e))(again)
+  assert.equal(received.length, 1)
+  third.ack(again.notification_id)
+  await until(() => state().notification_outbox[0].status === 'delivered')
+  await withMcp(session('dragon'), async ({ call }) => {
+    const result = await call('message', { ...room, message_id: again.target_message_id })
+    assert.equal(result.structuredContent.message.text, shout.text)
+  })
+  assert.equal((await api('dragon', 'room')).cursor_seq, 8)
+})
+
+test('stdio: two rooms, wrong receipt cannot release the other room', { timeout: 12000 }, async t => {
+  const { dir, api, state } = await setup(t)
+  const a = await consumer(t, dir)
+  const b = await consumer(t, dir, 'r2')
+  const input = { text: '钥匙挂好了', client_message_id: 'one', mentions: ['dragon'] }
+  await api('cat', 'send', input)
+  await api('admin', 'join', { room_id: 'r2', member_id: 'cat' })
+  const s = readSessions(dir)
+  const token = s.sessions.find(x => x.member_id === 'cat' && x.room_id === 'r2').mcp
+  await withMcp({ url: s.url, token }, async ({ call }) => {
+    const result = await call('send', { ...input, room_id: 'r2' })
+    assert.ok(!result.isError)
+  })
+  const left = await a.next()
+  const right = await b.next()
+  assert.deepEqual([left.room_id, right.room_id], ['r1', 'r2'])
+  assert.notEqual(left.notification_id, right.notification_id)
+  assert.notEqual(left.target_message_id, right.target_message_id)
+  a.ack(right.notification_id)
+  b.ack(right.notification_id)
+  await until(() => state().notification_outbox[1].status === 'delivered')
+  a.close()
+  await a.exit
+  assert.equal(state().notification_outbox[0].status, 'pending')
+  const retry = await consumer(t, dir)
+  assert.deepEqual(await retry.next(), left)
+  retry.ack(left.notification_id)
+  await until(() => state().notification_outbox.every(row => row.status === 'delivered'))
+})
+
+test('stdio: revoked during outage, no stale wake on restore, fresh reply still rings', { timeout: 12000 }, async t => {
+  const { dir, api, state, restart } = await setup(t)
+  const first = await consumer(t, dir)
+  await api('cat', 'send', { ...shout, reply_to: null })
+  const stale = await first.next()
+  first.kill()
+  await first.exit
+  const who = { member_id: 'dragon' }
+  await api('admin', 'change', { ...who, can_read: false })
+  await restart()
+  await api('admin', 'change', { ...who, can_read: true })
+  const fresh = await consumer(t, dir)
+  const { message } = await api('cat', 'send', {
+    text: '回来了吗', client_message_id: 'fresh', reply_to: 'm008'
+  })
+  const event = await fresh.next()
+  assert.notEqual(event.notification_id, stale.notification_id)
+  assert.equal(event.target_message_id, message.message_id)
+  fresh.ack(event.notification_id)
+  await until(() => state().notification_outbox[1].status === 'delivered')
+  assert.deepEqual(state().notification_outbox.map(row => row.status), ['suppressed', 'delivered'])
+})
