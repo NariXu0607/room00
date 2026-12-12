@@ -60,13 +60,36 @@ async function assertAvatar(container, id, glyph) {
   assert.ok(content.includes(glyph), `${id} 的头像应为 ${glyph}`)
 }
 
-async function assertBookmark(page) {
+async function assertBookmark(page, seq = 8) {
   const response = await page.request.post(app.url + '/api/room', {
     headers: { Authorization: 'Bearer ' + app.token('dragon', 'web') },
     data: { room_id: 'r1' }
   })
   assert.equal(response.status(), 200)
-  assert.equal((await response.json()).cursor_seq, 8)
+  assert.equal((await response.json()).cursor_seq, seq)
+}
+
+const quote13 = '#stream [data-seq="13"] .quote'
+async function assertFocus(page, selector) {
+  assert.equal(await page.locator(selector).evaluate(el => el === document.activeElement), true,
+    '键盘焦点应在 ' + selector)
+}
+
+async function checkKeyboard(page) {
+  await page.focus(quote13)
+  await page.keyboard.press('Tab')
+  await assertFocus(page, '#identity')
+  await page.keyboard.press('Shift+Tab')
+  await assertFocus(page, quote13)
+  const y = await top(page, quote13)
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('#detail > article[data-seq="12"]')
+  await page.keyboard.press('Escape')
+  await assertFocus(page, quote13)
+  assert.equal(await top(page, quote13), y)
+  await page.keyboard.press('Tab')
+  await assertFocus(page, '#identity')
+  check('Esc 立即回到第 13 条的引用按钮，下一次 Tab 仍到当前身份')
 }
 
 async function checkReturn(page) {
@@ -87,6 +110,7 @@ async function checkReturn(page) {
   await page.tap('#mentions')
   await page.waitForSelector('#detail .source img')
   await page.tap('#return')
+  await assertFocus(page, '#mentions')
   assert.equal(await top(page, selector), y)
   assert.equal(await page.locator('#stream').evaluate(node => node.scrollTop), scroll)
   await assertBookmark(page)
@@ -143,6 +167,19 @@ async function checkNames(context) {
   await assertBookmark(page)
   check('320px 窄屏引用和返回按钮没有横向溢出，跳转后顺读游标仍为 8')
   await checkPreviews(page)
+
+  // Both #90 and c quote #13. A full rebuild must find the right owner.
+  const origin = `#stream [data-message="${c.message_id}"] .quote`
+  await page.click(origin)
+  await page.waitForSelector('#detail > article[data-message="m013"]')
+  await withMcp({ url: app.url, token: app.token('dragon', 'mcp') }, async ({ call }) => {
+    await call('confirm', { room_id: 'r1', seq: 9 })
+  })
+  await page.locator('#stream .mark').filter({ hasText: '上次读到 #9' }).waitFor({ state: 'attached' })
+  await page.keyboard.press('Escape')
+  await assertFocus(page, origin)
+  await assertBookmark(page, 9)
+  check('详情打开期间由 MCP 更新书签，返回仍能区分引用同一消息的两个按钮')
   await page.close()
 }
 
@@ -178,6 +215,7 @@ async function checkPreviews(page) {
       await page.setViewportSize(viewport)
     }
     await page.tap('#return')
+    await assertFocus(page, '#mentions')
     assert.ok(Math.abs((await top(page, selector)) - y) < 1)
   }
   await assertBookmark(page)
@@ -250,10 +288,15 @@ try {
   assert.equal(await top(page, '#stream [data-seq="13"]'), slowRow)
   await shot(page, 'list')
   check('两张相同图片延迟到达，返回后第 9 条和第 13 条纵坐标不变')
+  await checkKeyboard(page)
   await page.click('#stream [data-quote="m012"]')
   await page.waitForSelector('#detail > article[data-message="m012"] img')
   await shot(page, 'quote')
+  await page.click('#mentions')
+  await page.waitForSelector('#detail > article[data-message="m013"]')
   await page.click('#return')
+  await assertFocus(page, quote13)
+  check('引用详情中再开提醒，点击返回仍回到第一次跳转的按钮')
   await page.click('#mentions')
   await page.waitForSelector('#detail .source img')
   await fits(page, '#detail')
@@ -269,6 +312,8 @@ try {
     assert.equal(response.structuredContent.message.seq, 90)
   })
   await page.waitForSelector('#replies [data-seq="90"]')
+  assert.equal(await page.innerText('#replies h3'), '回复 · 1')
+  assert.equal(await page.locator('#stream [data-seq="89"] + [data-seq="90"]').count(), 1)
   await shot(page, 'reply')
   await page.click('#return')
   const afterReply = await top(page)
@@ -281,6 +326,7 @@ try {
   await page.click('#stream [data-quote="m013"]')
   await page.waitForSelector('#detail .source [data-message="m012"]')
   await page.click('#return')
+  await assertFocus(page, '#stream [data-seq="90"] .quote')
   assert.ok(await page.locator('#stream [data-seq="90"]').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight))
   await page.click('#move')
   assert.equal(await top(page), before)
@@ -314,6 +360,15 @@ try {
   await guest.close()
   check('独立旁听与同名龙均看不到 dragon 的提醒')
 
+  await resumed.waitForFunction(() => [...document.querySelectorAll('#stream .media')].every(el => el.querySelector('img')))
+  await resumed.focus(quote13)
+  const oldQuote = await resumed.locator(quote13).elementHandle()
+  const imageRequests = []
+  const trackImages = request => {
+    const path = new URL(request.url()).pathname
+    if (path === '/api/image_ticket' || path === '/api/image') imageRequests.push(path)
+  }
+  resumed.on('request', trackImages)
   const display_name = '特别长的中文昵称'.repeat(10)
   await admin('join', { member_id: 'visitor', display_name, glyph: '🍐' })
   await withMcp({ url: app.url, token: readSessions(dir).sessions.find(s => s.member_id === 'visitor').mcp },
@@ -322,6 +377,13 @@ try {
       assert.equal(result.structuredContent.message.seq, 91)
     })
   await resumed.waitForSelector('#stream [data-seq="91"]', { state: 'attached' })
+  resumed.off('request', trackImages)
+  assert.ok(await oldQuote.evaluate(el => el === document.activeElement))
+  assert.deepEqual(imageRequests, [])
+  assert.equal(await resumed.locator('#stream .end').count(), 1)
+  assert.equal(await resumed.locator('#stream .day + [data-seq="91"] + .end:last-child').count(), 1)
+  await assertBookmark(resumed)
+  check('追加纯文字时保留原引用按钮与焦点，旧图不再申请票据或重新加载')
   await resumed.click('#move')
   await fits(resumed, '#stream')
   await fitsScreen(resumed)
