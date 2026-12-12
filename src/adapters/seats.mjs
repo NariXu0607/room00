@@ -7,7 +7,7 @@ export function validateSeat(seat) {
   check(!(seat.role === 'spectator' && seat.can_speak), 'SPECTATOR_CANNOT_SPEAK')
 }
 
-// Test replacement for the seat module. All lookups use the caller's snapshot.
+// Seat module (door and roster). All lookups use the caller's snapshot.
 export function seatAdapter(state, timestamp) {
   const active = (member_id, room_id) => state.seats.find(s =>
     s.member_id === member_id && s.room_id === room_id && !s.left_at)
@@ -82,5 +82,26 @@ export function seatAdapter(state, timestamp) {
     return present(seat)
   }
 
-  return { active, can, present, join, change, leave }
+  // Who a mention or reply should reach, decided at send time from the person's
+  // current seat in this room. No seat: tell the sender the person is not here.
+  // Spectators go to the notification list but are not woken.
+  function recipient(member_id, room_id) {
+    const seat = active(member_id, room_id)
+    if (!seat) return { ok: false, reason: 'SEAT_INACTIVE' }
+    if (!seat.can_read) return { ok: false, reason: 'FORBIDDEN' }
+    return { ok: true, reason: null, seat_id: seat.seat_id, seat_epoch: seat.seat_epoch,
+      wake: seat.role === 'member' }
+  }
+
+  // Checked again when the bridge delivers. A bell queued for a seat that has since
+  // been left is dropped and never moves to the person's new seat. Losing only the
+  // right to speak keeps the seat, so a missed bell is still delivered.
+  function deliverable(seat_id) {
+    const seat = state.seats.find(s => s.seat_id === seat_id)
+    if (!seat || seat.left_at) return { ok: false, reason: 'SEAT_INACTIVE' }
+    if (!seat.can_read) return { ok: false, reason: 'FORBIDDEN' }
+    return { ok: true, reason: null, wake: seat.role === 'member' }
+  }
+
+  return { active, can, present, join, change, leave, recipient, deliverable }
 }
