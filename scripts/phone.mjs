@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { start, fixtureDir } from '../src/server.mjs'
+import { readSessions } from '../src/sessions.mjs'
+import { withMcp } from './mcp-client.mjs'
+import fixture from '../room.json' with { type: 'json' }
+
+const chrome = process.env.ROOM_CHROME
+const viewport = { width: 390, height: 844 }
+const evidence = join(fixtureDir, 'evidence')
+mkdirSync(evidence, { recursive: true })
+const dir = mkdtempSync(join(fixtureDir, '.tmp-browser-'))
+let app, browser
+const startRoom = time => start({ dir, port: 0, now: () => Date.parse(time) })
+const results = { viewport, engine: 'Chromium 手机视口模拟', checks: [] }
+const errors = []
+function check(text) {
+  results.checks.push(text)
+  console.log('✓', text)
+}
+async function admin(action, args) {
+  const response = await fetch(app.url + '/local/' + action, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + readSessions(dir).admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room_id: 'r1', ...args })
+  })
+  assert.equal(response.status, 200)
+}
+async function openSeat(page, member = 'dragon') {
+  await page.goto(app.url + '/#r1/' + app.token(member))
+  await page.waitForSelector('#gate', { state: 'hidden' })
+  assert.equal(page.url(), app.url + '/')
+}
+const row9 = '#stream article[data-seq="9"]'
+async function top(page, selector = row9) {
+  return (await page.locator(selector).boundingBox()).y
+}
+const shot = async (page, name) => {
+  await page.screenshot({ path: join(evidence, name + '.png'), scale: 'css', animations: 'disabled' })
+}
+async function fits(page, selector) {
+  const size = await page.locator(selector).evaluate(el => [el.clientWidth, el.scrollWidth])
+  assert.equal(...size, selector + ' 不应横向溢出')
+}
+
+try {
+  app = await startRoom('2026-12-01T21:07:00+08:00')
+  browser = await chromium.launch({
+    headless: true,
+    ...(chrome && existsSync(chrome) && { executablePath: chrome }),
+    args: ['--disable-background-networking', '--no-first-run']
+  })
+  const context = await browser.newContext({
+    viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    locale: 'zh-CN', timezoneId: 'Asia/Shanghai'
+  })
+  context.on('page', page => {
+    page.setDefaultTimeout(9000)
+    page.on('pageerror', e => errors.push(e.message))
+  })
+  const entry = await context.newPage()
+  await entry.goto(pathToFileURL(join(dir, 'entry.html')).href)
+  assert.equal(await entry.locator('a').count(), 3)
+  const [page] = await Promise.all([context.waitForEvent('page'), entry.locator('a').filter({ hasText: 'dragon' }).click()])
+  await page.waitForSelector('#gate', { state: 'hidden' })
+  await page.waitForSelector('#stream [data-seq="9"]')
+  assert.equal(page.url(), app.url + '/')
+  await entry.close()
+  check('本机入口以独立标签页打开龙的只读会话，地址栏不保留凭据')
+  let unblock
+  const slow = new Promise(resolve => { unblock = resolve })
+  await page.route('**/api/image', async route => {
+    if (route.request().postDataJSON().variant === 'thumb') await slow
+    await route.continue()
+  })
+  await page.reload()
+  await page.waitForSelector('#gate', { state: 'hidden' })
+  const before = await top(page)
+  const slowRow = await top(page, '#stream [data-seq="13"]')
+  assert.ok(before >= 90 && before < 180)
+  await fits(page, '#stream')
+  await fits(page, '#roster')
+  assert.match(await page.innerText('#roster'), /旁听/)
+  assert.equal(await page.innerText('#badge'), '1')
+  assert.equal(await page.locator('#stream .media img').count(), 0)
+  await shot(page, 'slow')
+  check('390px 列表从第 9 条开始，同屏展示在座和旁听，弱网预留图位')
+
+  await page.click('#mentions')
+  const source = page.locator('#detail .source')
+  assert.equal(await page.innerText('#detail > article .bodyText'), fixture.messages[12].text)
+  assert.equal(await source.locator('article').getAttribute('data-message'), 'm012')
+  assert.equal(await source.locator('.media').getAttribute('data-image-message'), 'm012')
+  await page.click('#return')
+  const returned = await top(page)
+  assert.equal(returned, before)
+  unblock()
+  await page.waitForSelector('#stream [data-seq="12"] img')
+  await page.waitForSelector('#stream [data-seq="11"] img')
+  await page.waitForSelector('#stream .quote img')
+  const afterLoad = await top(page)
+  assert.equal(afterLoad, before)
+  assert.equal(await top(page, '#stream [data-seq="13"]'), slowRow)
+  await shot(page, 'list')
+  check('两张相同图片延迟到达，返回后第 9 条和第 13 条纵坐标不变')
+  await page.click('#stream [data-quote="m012"]')
+  await page.waitForSelector('#detail > article[data-message="m012"] img')
+  await shot(page, 'quote')
+  await page.click('#return')
+  await page.click('#mentions')
+  await page.waitForSelector('#detail .source img')
+  await fits(page, '#detail')
+  await shot(page, 'mention')
+  await page.click('#detail .source .media')
+  await page.waitForSelector('#picture img')
+  assert.match(await page.innerText('#caption'), /#12.*第二张/)
+  await shot(page, 'preview')
+  await page.click('#lightbox .close')
+  check('点击引用和提醒均定位至 m012，预览原图显示 #12')
+  await withMcp({ url: app.url, token: app.token('dragon', 'mcp') }, async ({ call }) => {
+    const response = await call('send', fixture.send_input)
+    assert.equal(response.structuredContent.message.seq, 90)
+  })
+  await page.waitForSelector('#replies [data-seq="90"]')
+  await shot(page, 'reply')
+  await page.click('#return')
+  const afterReply = await top(page)
+  assert.equal(afterReply, before)
+  await shot(page, 'return')
+  check('查看提醒期间，龙的 MCP 发出第 90 条，网页收到回复，回到刚才仍是第 9 条')
+
+  await page.click('#move')
+  await page.waitForSelector('#move.up')
+  await page.click('#stream [data-quote="m013"]')
+  await page.waitForSelector('#detail .source [data-message="m012"]')
+  await page.click('#return')
+  assert.ok(await page.locator('#stream [data-seq="90"]').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight))
+  await page.click('#move')
+  assert.equal(await top(page), before)
+  await page.reload()
+  await page.waitForSelector('#gate', { state: 'hidden' })
+  assert.equal(await top(page), before)
+  check('去最新、引用跳转、返回、回到书签和刷新均保留对应位置')
+  await page.close()
+  await app.close()
+  app = await startRoom('2026-12-02T09:07:00+08:00')
+  const resumed = await context.newPage()
+  await openSeat(resumed)
+  await resumed.waitForSelector('#stream [data-seq="12"] img')
+  const restart = await top(resumed)
+  assert.equal(restart, before)
+  assert.equal(await resumed.locator('#stream [data-seq="90"]').count(), 1)
+  results.row9_y_css_px = { before, returned, afterLoad, afterReply, restart }
+  check('隔夜重开，只有一条 #90，#9 位置与关页前一致')
+
+  const guest = await context.newPage()
+  await openSeat(guest, 'guest')
+  assert.match(await guest.innerText('#identity'), /旁听/)
+  await guest.click('#mentions')
+  await guest.waitForSelector('#sheetContent .empty')
+  await guest.click('#sheet .close')
+  await shot(guest, 'guest')
+  await openSeat(guest, 'twin')
+  await guest.click('#mentions')
+  await guest.waitForSelector('#sheetContent .empty')
+  await guest.close()
+  check('独立旁听与同名龙均看不到 dragon 的提醒')
+
+  const display_name = '特别长的中文昵称'.repeat(10)
+  await admin('join', { member_id: 'visitor', display_name, glyph: '🍐' })
+  await withMcp({ url: app.url, token: readSessions(dir).sessions.find(s => s.member_id === 'visitor').mcp },
+    async ({ call }) => {
+      const result = await call('send', { room_id: 'r1', client_message_id: 'long', text: '晚安。' })
+      assert.equal(result.structuredContent.message.seq, 91)
+    })
+  await resumed.waitForSelector('#stream [data-seq="91"]', { state: 'attached' })
+  await resumed.click('#move')
+  await fits(resumed, '#stream')
+  await resumed.click('#people')
+  assert.ok((await resumed.textContent('#sheetContent')).includes(display_name))
+  await fits(resumed, '#sheetContent')
+  await resumed.click('#sheet .close')
+  check('长名字可以展开查看全文，名单和正文没有横向溢出')
+  await resumed.click('#mentions')
+  await resumed.click('#detail .source .media')
+  await resumed.waitForSelector('#picture img')
+  await admin('change', { member_id: 'dragon', can_read: false })
+  await resumed.waitForSelector('#gate')
+  assert.equal(await resumed.locator('article, img').count(), 0)
+  assert.equal(await resumed.locator('dialog[open]').count(), 0)
+  await shot(resumed, 'denied')
+  check('浏览原图时撤销阅读权限，页面清除原话、名单与图片')
+  assert.deepEqual(errors, [])
+  writeFileSync(join(evidence, 'phone.json'), JSON.stringify(results, null, 2) + '\n')
+} finally {
+  await browser?.close()
+  await app?.close()
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+}

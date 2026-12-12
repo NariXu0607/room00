@@ -1,0 +1,17 @@
+{
+  "name": "room00-local",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.14" },
+  "scripts": {
+    "start": "node src/local.mjs start",
+    "stop": "node src/local.mjs stop",
+    "links": "node src/local.mjs links",
+    "reset": "node src/local.mjs reset",
+    "mcp": "node src/local.mjs mcp",
+    "demo": "node scripts/mcp-demo.mjs",
+    "test": "node --test test/*.test.mjs",
+    "acceptance": "node scripts/acceptance.mjs",
+    "test:ui": "node scripts/phone.mjs"
+  }
+}

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>小客厅 · 只读</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="sofa" viewBox="0 0 32 32">
+      <path d="M5.5 15V12a5 5 0 0 1 5-5h9M24 8a5 5 0 0 1 2.5 4v3M9 19v-1a3.5 3.5 0 1 0-7 0v4a4 4 0 0 0 4 4h20a4 4 0 0 0 4-4v-4a3.5 3.5 0 1 0-7 0v1zM7 26v2m18-2v2M23 2v5m-2.5-2.5h5"/>
+    </symbol>
+    <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4.2 8.15"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6m-6-6h12a6 6 0 0 1 6 6v3"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
+    <symbol id="bookmark" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6M4 14v6h6M20 4l-6 6M4 20l6-6"/></symbol>
+  </svg>
+  <div id="shell">
+    <header inert>
+      <div class="top">
+        <button id="people" aria-label="查看在座成员与旁听者">
+          <svg class="brand"><use href="#sofa"/></svg><strong id="title">小客厅</strong>
+          <svg class="chevron"><use href="#down"/></svg>
+        </button>
+        <button id="mentions" aria-label="查看我的提醒">
+          <svg><use href="#at"/></svg>提到我<span id="badge" hidden></span>
+        </button>
+      </div>
+      <button id="roster" aria-label="展开当前名单"></button>
+    </header>
+    <main inert>
+      <div id="stream" role="region" aria-label="房间消息" tabindex="0"></div>
+      <section id="detail" hidden aria-label="消息详情" tabindex="-1"></section>
+      <p id="network" role="status" hidden>连接中断，正在重试…</p>
+    </main>
+    <footer inert>
+      <div id="status">
+        <button id="identity" aria-label="查看当前身份"></button>
+        <button id="move"><span id="moveText">去最新</span><svg><use href="#arrow"/></svg></button>
+      </div>
+      <button id="return" hidden><svg><use href="#back"/></svg>回到刚才<span id="position"></span></button>
+    </footer>
+    <section id="gate" role="status">
+      <svg class="brand"><use href="#sofa"/></svg>
+      <h1>小客厅</h1>
+      <p>正在连接本地房间…</p>
+      <button hidden>重新连接</button>
+    </section>
+    <dialog id="sheet" aria-labelledby="sheetTitle">
+      <div class="sheetTop"><h2 id="sheetTitle">在座成员</h2>
+        <button aria-label="关闭" class="close"><svg><use href="#close"/></svg></button>
+      </div>
+      <div id="sheetContent"></div>
+    </dialog>
+    <dialog id="lightbox" aria-label="图片预览">
+      <div class="sheetTop"><h2 id="caption"></h2>
+        <button aria-label="关闭预览" class="close"><svg><use href="#close"/></svg></button>
+      </div>
+      <div id="picture"></div>
+    </dialog>
+  </div>
+</body>
+</html>

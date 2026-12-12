@@ -1,0 +1,35 @@
+# Local sessions, runtime data, generated reports and test scratch space
+.local/
+.tmp-*/
+evidence/
+room-state.json
+sessions.json
+entry.html
+server.lock
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.tmp
+*.bak
+*.zip
+*.tgz
+*.tar*
+
+# Credentials, local settings and dependencies
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local-only notes
+START.md
+AGENTS.md
