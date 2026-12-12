@@ -46,7 +46,10 @@
         <button id="identity" aria-label="查看当前身份"></button>
         <button id="move"><span id="moveText">去最新</span><svg><use href="#arrow"/></svg></button>
       </div>
-      <button id="return" hidden><svg><use href="#back"/></svg>回到刚才<span id="position"></span></button>
+      <button id="return" hidden>
+        <span class="returnHeading"><svg aria-hidden="true"><use href="#back"/></svg>回到刚才<span id="position"></span></span>
+        <span id="returnPreview" class="summary"></span>
+      </button>
     </footer>
     <section id="gate" role="status">
       <svg class="brand"><use href="#sofa"/></svg>

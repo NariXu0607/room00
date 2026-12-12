@@ -54,6 +54,7 @@ function deny(text, retry = true) {
   requestId++
   room = focused = saved = null
   items = notes = []
+  clearReturn()
   sheet.close()
   lightbox.close()
   for (const node of [stream, detail, $('roster'), $('identity'), $('picture'), $('badge'), $('sheetContent'), $('caption')]) {
@@ -69,10 +70,14 @@ function gate(visible) {
   for (const node of document.querySelectorAll('header, main, footer')) node.inert = visible
 }
 
-function avatar(user) {
-  const node = el('span', 'avatar')
+// Keep the original message text selectable without copying decorative glyphs.
+function avatar(user, inline = false) {
+  const node = el('span', inline ? 'inlineAvatar' : 'avatar')
   node.dataset.who = user.member_id || user.sender_id
-  node.append(el('i', '', user.glyph))
+  node.setAttribute('role', 'img')
+  node.setAttribute('aria-label', '成员 ' + node.dataset.who)
+  if (inline) node.dataset.glyph = user.glyph || '◯'
+  else node.append(el('i', '', user.glyph))
   return node
 }
 
@@ -170,36 +175,85 @@ function media(item, mode = 'thumb') {
   return frame
 }
 
+// Only IDs supplied in mentions are links to people. For repeated names the
+// sender's mention order identifies each occurrence, even if the roster differs.
+function textParts(item) {
+  const pending = item.mentions.map(id => room.members.find(m => m.member_id === id)
+    ?? { member_id: id, display_name: id })
+  const parts = []
+  let rest = item.text
+  while (pending.length) {
+    let first = -1, pos = -1
+    for (const [i, user] of pending.entries()) {
+      const index = rest.indexOf('@' + user.display_name)
+      if (index < 0) continue
+      if (pos < 0 || index < pos || (index === pos && user.display_name.length > pending[first].display_name.length)) {
+        first = i
+        pos = index
+      }
+    }
+    if (first < 0) break
+    const [user] = pending.splice(first, 1)
+    parts.push(rest.slice(0, pos), user)
+    rest = rest.slice(pos + 1 + user.display_name.length)
+  }
+  parts.push(rest)
+  for (const user of pending) parts.push(' ', user)
+  return parts
+}
+
+const segments = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' })
+function messageText(item, compact = false) {
+  const node = compact ? el('span', 'snippet') : el('p', 'bodyText')
+  let remaining = 24
+  for (const part of textParts(item)) {
+    let text = typeof part === 'string' ? part : '@' + part.display_name
+    if (compact) {
+      text = text.replace(/\s+/gu, ' ')
+      for (const { index } of segments.segment(text)) {
+        if (--remaining < 0) {
+          text = text.slice(0, index) + '…'
+          break
+        }
+      }
+    }
+    if (typeof part === 'string') {
+      node.append(text)
+    } else {
+      const label = el('mark')
+      label.title = part.member_id
+      label.append(avatar(part, true), text)
+      node.append(label)
+    }
+    if (remaining < 0) break
+  }
+  return node
+}
+
+function summary(node, item, showSeq = false) {
+  const author = el('span', 'author', item.display_name)
+  node.replaceChildren(avatar(item, true), author)
+  if (showSeq) node.append(el('span', 'number', '#' + item.seq))
+  const snippet = messageText(item, true)
+  if (!item.text.trim() && item.image_id) snippet.prepend('图片')
+  node.append(snippet)
+  // Buttons expose a single accessible name, including the identities that
+  // would otherwise be hidden by the button's aria-label.
+  const targets = item.mentions.length ? '，提到成员 ' + item.mentions.join('、') : ''
+  return `${item.display_name}（${item.sender_id}），${snippet.textContent}${targets}`
+}
+
 function quote(item) {
   const button = el('button', 'quote')
   button.dataset.quote = item.message_id
-  button.setAttribute('aria-label', '查看引用的第 ' + item.seq + ' 条')
   button.append(icon('back'))
   if (item.image_id) button.append(media(item, 'tiny'))
-  button.append(el('span', '', `${item.display_name} · #${item.seq}　${item.text || '图片'}`))
+  const content = el('span', 'summary')
+  const label = summary(content, item, true)
+  button.append(content)
+  button.setAttribute('aria-label', `查看引用的第 ${item.seq} 条，${label}`)
   button.onclick = () => openMessage(item.message_id, false)
   return button
-}
-
-function messageText(item) {
-  const p = el('p', 'bodyText')
-  let rest = item.text
-  const missing = []
-  for (const id of item.mentions) {
-    const name = room.members.find(u => u.member_id === id)?.display_name ?? id
-    const tag = '@' + name
-    const pos = rest.indexOf(tag)
-    const label = el('mark', '', tag)
-    label.title = id
-    if (pos < 0) missing.push(label)
-    else {
-      p.append(rest.slice(0, pos), label)
-      rest = rest.slice(pos + tag.length)
-    }
-  }
-  p.append(rest)
-  for (const label of missing) p.append(' ', label)
-  return p
 }
 
 function article(item, { large = false, quoted = item.quoted } = {}) {
@@ -254,8 +308,41 @@ function movement() {
 
 function position() {
   const top = stream.getBoundingClientRect().top
-  const first = Array.from(stream.querySelectorAll('article')).find(row => row.getBoundingClientRect().bottom > top + 14)
-  return { y: stream.scrollTop, seq: first?.dataset.seq }
+  const y = stream.scrollTop
+  for (const row of stream.querySelectorAll('article')) {
+    // Ignore the bottom padding of a row whose last line has scrolled away.
+    if (row.lastElementChild.getBoundingClientRect().bottom <= top) continue
+    const item = items.find(m => m.message_id === row.dataset.message)
+    return { y, item, offset: row.getBoundingClientRect().top - top }
+  }
+  return { y }
+}
+
+function showReturn({ item }) {
+  const button = $('return')
+  button.hidden = false
+  if (!item) return
+  $('position').textContent = `第 ${item.seq} 条`
+  const label = summary($('returnPreview'), item)
+  button.setAttribute('aria-label', `回到刚才，第 ${item.seq} 条，${label}`)
+}
+
+function clearReturn() {
+  $('return').hidden = true
+  $('return').removeAttribute('aria-label')
+  $('position').replaceChildren()
+  $('returnPreview').replaceChildren()
+}
+
+function restorePosition({ y, item, offset }) {
+  // Layout can change while reading a quote (rotation, reflow or a new page).
+  // Restore the same line within that message, falling back to the old scroll.
+  const row = item && stream.querySelector(`article[data-seq="${item.seq}"]`)
+  if (row && row.dataset.message === item.message_id) {
+    stream.scrollTop += row.getBoundingClientRect().top - stream.getBoundingClientRect().top - offset
+  } else {
+    stream.scrollTop = y
+  }
 }
 
 function replies() {
@@ -269,10 +356,11 @@ function replies() {
 
 async function openMessage(id, mentioned) {
   const request = ++requestId
+  const origin = saved ?? position()
   try {
     const { message, quoted } = await api('message', { message_id: id })
     if (request !== requestId || stopped) return
-    saved ??= position()
+    saved = origin
     focused = id
     const kicker = el('h2', 'kicker', (mentioned ? '提到我' : '原消息') + '　·　' + day.format(new Date(message.created_at)))
     kicker.prepend(icon(mentioned ? 'at' : 'back'))
@@ -291,8 +379,7 @@ async function openMessage(id, mentioned) {
     stream.inert = true
     detail.hidden = false
     $('status').hidden = true
-    $('return').hidden = false
-    $('position').textContent = saved.seq ? `第 ${saved.seq} 条` : ''
+    showReturn(saved)
     detail.scrollTop = 0
     detail.focus({ preventScroll: true })
   } catch {
@@ -305,10 +392,10 @@ function back() {
   focused = null
   detail.hidden = true
   detail.replaceChildren()
-  $('return').hidden = true
+  clearReturn()
   $('status').hidden = false
   stream.inert = false
-  stream.scrollTop = saved.y
+  restorePosition(saved)
   saved = null
   stream.focus({ preventScroll: true })
   movement()

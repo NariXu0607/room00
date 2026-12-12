@@ -45,6 +45,145 @@ async function fits(page, selector) {
   assert.equal(...size, selector + ' 不应横向溢出')
 }
 
+async function fitsScreen(page) {
+  await fits(page, '#shell')
+  for (const selector of ['header', 'main', 'footer']) {
+    const box = await page.locator(selector).boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= page.viewportSize().width, selector + ' 不应超出屏幕')
+  }
+}
+
+async function assertAvatar(container, id, glyph) {
+  const avatar = container.locator(`.inlineAvatar[data-who="${id}"]`)
+  await avatar.waitFor({ state: 'visible' })
+  const content = await avatar.evaluate(node => getComputedStyle(node, '::before').content)
+  assert.ok(content.includes(glyph), `${id} 的头像应为 ${glyph}`)
+}
+
+async function assertBookmark(page) {
+  const response = await page.request.post(app.url + '/api/room', {
+    headers: { Authorization: 'Bearer ' + app.token('dragon', 'web') },
+    data: { room_id: 'r1' }
+  })
+  assert.equal(response.status(), 200)
+  assert.equal((await response.json()).cursor_seq, 8)
+}
+
+async function checkReturn(page) {
+  // Scroll beyond the bookmark, with the top of the message partly clipped.
+  const selector = '#stream [data-seq="18"]'
+  const scroll = await page.locator(selector).evaluate(row => {
+    const stream = row.parentElement
+    stream.scrollTop += row.getBoundingClientRect().top - stream.getBoundingClientRect().top + 12
+    return stream.scrollTop
+  })
+  const y = await top(page, selector)
+  const item = fixture.messages[17]
+  await page.tap('#mentions')
+  await page.waitForSelector('#returnPreview .author')
+  assert.equal(await page.innerText('#position'), '第 18 条')
+  assert.equal(await page.innerText('#returnPreview .snippet'), item.text)
+  assert.match(await page.locator('#return').ariaSnapshot(), new RegExp(item.sender_id))
+  await page.tap('#mentions')
+  await page.waitForSelector('#detail .source img')
+  await page.tap('#return')
+  assert.equal(await top(page, selector), y)
+  assert.equal(await page.locator('#stream').evaluate(node => node.scrollTop), scroll)
+  await assertBookmark(page)
+  check('从半露的第 18 条打开并重访提醒，返回预览、相对位置、滚动量和原书签均正确')
+}
+
+async function checkNames(context) {
+  // Use messages sent via MCP, including two identical names in reverse roster order.
+  const [a, b, c] = await withMcp({ url: app.url, token: app.token('cat', 'mcp') }, async ({ call }) => {
+    const send = async (client_message_id, reply_to, mentions, text) => {
+      const response = await call('send', { room_id: 'r1', client_message_id, reply_to, mentions, text })
+      return response.structuredContent.message
+    }
+    return [
+      await send('both', 'm005', ['twin', 'dragon'], '@龙 @龙 轮到你们了。'),
+      await send('second', 'm008', ['twin'], '@龙 再来一桌？'),
+      await send('plain', 'm013', [], '这句 @龙 只是文字。')
+    ]
+  })
+  const page = await context.newPage()
+  await openSeat(page)
+  await page.tap('#move')
+  const row = item => page.locator(`#stream article[data-message="${item.message_id}"]`)
+  const tags = row(a).locator('.bodyText mark')
+  assert.equal(await tags.count(), 2)
+  for (const [i, id, glyph] of [[0, 'twin', '🐳'], [1, 'dragon', '🐉']]) {
+    await assertAvatar(tags.nth(i), id, glyph)
+    assert.equal(await tags.nth(i).getByRole('img', { name: '成员 ' + id }).count(), 1)
+  }
+  assert.equal(await row(a).locator('.bodyText').innerText(), a.text)
+  assert.equal(await row(c).locator('.bodyText mark').count(), 0)
+  check('同句两位龙按提及顺序显示不同头像和读屏身份，纯文本 @龙 保持原样')
+
+  for (const [message, seq, id, glyph] of [[a, 5, 'twin', '🐳'], [b, 8, 'dragon', '🐉']]) {
+    const card = row(message).getByRole('button', { name: new RegExp(`查看引用的第 ${seq} 条.*${id}`) })
+    await assertAvatar(card, id, glyph)
+    assert.equal(await card.locator('.author').innerText(), '龙')
+    await card.tap()
+    await page.waitForSelector(`#detail > article[data-seq="${seq}"]`)
+    await page.tap('#return')
+  }
+  await assertAvatar(row(c).locator('.quote .snippet'), 'dragon', '🐉')
+  assert.match(await row(c).locator('.quote').ariaSnapshot(), /提到成员 dragon/)
+  await fitsScreen(page)
+  await shot(page, 'names')
+  check('两张龙的引用卡片分别标出原作者并跳到正确消息，引用原话内的 @ 也可辨识')
+  await page.setViewportSize({ width: 320, height: 680 })
+  await fits(page, '#stream')
+  await row(b).locator('.quote').tap()
+  await fits(page, '#return')
+  await fits(page, '#detail')
+  await fitsScreen(page)
+  await page.tap('#return')
+  await assertBookmark(page)
+  check('320px 窄屏引用和返回按钮没有横向溢出，跳转后顺读游标仍为 8')
+  await checkPreviews(page)
+  await page.close()
+}
+
+async function checkPreviews(page) {
+  const prefix = '一二三四五六七八九十'.repeat(2) + '起\n点'
+  const family = '👨‍👩‍👧‍👧'
+  const [long, image] = await withMcp({ url: app.url, token: app.token('twin', 'mcp') }, async ({ call }) => {
+    const send = async (client_message_id, fields) => {
+      const result = await call('send', { room_id: 'r1', client_message_id, ...fields })
+      return result.structuredContent.message
+    }
+    const long = await send('long-preview', { text: prefix + family + '后续的文字'.repeat(12) })
+    const image = await send('image-only', { image_id: 'img00' })
+    // Leave enough history below both messages to place either at the very top.
+    const tail = await send('tail', { text: '下一行\n'.repeat(32) })
+    await page.waitForSelector(`#stream [data-seq="${tail.seq}"]`, { state: 'attached' })
+    return [long, image]
+  })
+  for (const [item, excerpt] of [[long, prefix.replace('\n', ' ') + family + '…'], [image, '图片']]) {
+    const selector = `#stream [data-seq="${item.seq}"]`
+    await page.locator(selector).evaluate(el => el.scrollIntoView({ block: 'start' }))
+    const y = await top(page, selector)
+    await page.tap('#mentions')
+    await page.locator('.notice').filter({ hasText: '#13' }).tap()
+    await page.waitForSelector('#returnPreview .snippet')
+    assert.equal(await page.innerText('#returnPreview .snippet'), excerpt)
+    assert.match(await page.locator('#return').ariaSnapshot(), /龙（twin）/)
+    await assertAvatar(page.locator('#returnPreview'), 'twin', '🐳')
+    await fitsScreen(page)
+    await fits(page, '#return')
+    if (item === long) {
+      await shot(page, 'preview-320')
+      await page.setViewportSize(viewport)
+    }
+    await page.tap('#return')
+    assert.ok(Math.abs((await top(page, selector)) - y) < 1)
+  }
+  await assertBookmark(page)
+  check('长预览折叠换行并保留完整组合表情，纯图有占位，变更屏宽后仍回原消息')
+}
+
 try {
   app = await startRoom('2026-12-01T21:07:00+08:00')
   browser = await chromium.launch({
@@ -91,6 +230,12 @@ try {
   await page.click('#mentions')
   const source = page.locator('#detail .source')
   assert.equal(await page.innerText('#detail > article .bodyText'), fixture.messages[12].text)
+  await assertAvatar(page.locator('#detail > article mark'), 'dragon', '🐉')
+  await assertAvatar(page.locator('#returnPreview'), 'wolf', '🐺')
+  assert.equal(await page.innerText('#returnPreview .author'), '狼')
+  assert.equal(await page.innerText('#returnPreview .snippet'), fixture.messages[8].text)
+  assert.match(await page.locator('#return').ariaSnapshot(), /回到刚才，第 9 条，狼（wolf）.*第一桌开了/)
+  check('第 13 条保留原文并标出被提及的龙，返回按钮可读出第 9 条的作者与短预览')
   assert.equal(await source.locator('article').getAttribute('data-message'), 'm012')
   assert.equal(await source.locator('.media').getAttribute('data-image-message'), 'm012')
   await page.click('#return')
@@ -143,6 +288,7 @@ try {
   await page.waitForSelector('#gate', { state: 'hidden' })
   assert.equal(await top(page), before)
   check('去最新、引用跳转、返回、回到书签和刷新均保留对应位置')
+  await checkReturn(page)
   await page.close()
   await app.close()
   app = await startRoom('2026-12-02T09:07:00+08:00')
@@ -178,6 +324,7 @@ try {
   await resumed.waitForSelector('#stream [data-seq="91"]', { state: 'attached' })
   await resumed.click('#move')
   await fits(resumed, '#stream')
+  await fitsScreen(resumed)
   await resumed.click('#people')
   assert.ok((await resumed.textContent('#sheetContent')).includes(display_name))
   await fits(resumed, '#sheetContent')
@@ -190,8 +337,13 @@ try {
   await resumed.waitForSelector('#gate')
   assert.equal(await resumed.locator('article, img').count(), 0)
   assert.equal(await resumed.locator('dialog[open]').count(), 0)
+  assert.equal(await resumed.locator('#returnPreview').textContent(), '')
+  assert.equal(await resumed.getAttribute('#return', 'aria-label'), null)
   await shot(resumed, 'denied')
   check('浏览原图时撤销阅读权限，页面清除原话、名单与图片')
+  await resumed.close()
+  await admin('change', { member_id: 'dragon', can_read: true })
+  await checkNames(context)
   assert.deepEqual(errors, [])
   writeFileSync(join(evidence, 'phone.json'), JSON.stringify(results, null, 2) + '\n')
 } finally {

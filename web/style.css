@@ -35,7 +35,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-lineca
 #shell {
   background: white; max-width: 640px; margin: auto;
   height: 100vh; height: 100dvh; overflow: hidden;
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
   position: relative; box-shadow: 0 0 30px #00000007;
 }
 header, footer {
@@ -102,11 +102,21 @@ time, .seq, .muted { color: var(--muted); font-size: 12px; font-weight: 400; fon
 .seq { margin-left: auto; font-family: ui-monospace, "Cascadia Mono", monospace; color: #79797e }
 .bodyText { font-size: 16px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere }
 mark { color: var(--ink); font-weight: 650; background: #eeeef1; border-radius: 5px; padding: 1px 4px }
+.inlineAvatar {
+  display: inline-block; flex: none; width: 1.24em; line-height: 1.24; vertical-align: -.08em;
+  text-align: center; white-space: nowrap; overflow: hidden; background: transparent;
+}
+.inlineAvatar::before { content: attr(data-glyph) }
+mark .inlineAvatar { margin-right: .14em }
 .quote {
   background: #f6f6f7; border-radius: 7px; color: #626268; padding: 7px 9px;
-  font-size: 13px; margin: 3px 0 7px; max-width: 100%; gap: 8px;
+  font-size: 13px; margin: 3px 0 7px; max-width: 100%; min-height: 44px; gap: 7px;
 }
-.quote span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.summary { display: flex; align-items: center; min-width: 0; gap: 5px; white-space: nowrap }
+.summary .author, .summary .snippet { overflow: hidden; text-overflow: ellipsis }
+.summary .author { flex: none; max-width: 30%; font-weight: 550 }
+.summary .snippet { margin-left: 3px }
+.summary mark { background: none; color: inherit; padding: 0; font-weight: 500 }
 .quote svg { width: 14px; height: 14px; transform: rotate(-90deg) }
 .media {
   position: relative; margin-top: 9px; width: min(126px, 100%); aspect-ratio: 3/2;
@@ -134,8 +144,13 @@ footer { padding: 10px var(--pad) var(--bottom); border-top: 1px solid var(--lin
   background: var(--ink); color: white; border-radius: 14px; height: 46px; width: 100%;
   gap: 9px; font-size: 15px; font-weight: 550;
 }
-#position { font-size: 13px; font-weight: 400; color: #d6d6da }
+#return { flex-direction: column; gap: 2px; height: auto; min-height: 46px; padding: 7px 12px }
+.returnHeading { display: inline-flex; align-items: center; gap: 9px }
+#position, #returnPreview { font-size: 13px; font-weight: 400; color: #e2e2e6 }
 #position:not(:empty)::before { content: '·'; margin-right: 9px }
+#returnPreview { max-width: 100% }
+#returnPreview:empty { display: none }
+#returnPreview .author { color: white }
 #detail { padding-bottom: 30px }
 #detail .kicker { display: flex; align-items: center; gap: 7px; margin-top: 24px; font-size: 13px; font-weight: 550; color: var(--muted) }
 #detail .kicker + article { margin: 11px 0 7px }

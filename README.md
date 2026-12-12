@@ -16,6 +16,10 @@ npm start
 4. 点击「回到刚才」回到第 9 条。执行 `npm stop` 后再运行 `npm start`，用原链接进入，回复和书签仍在。
 5. 分别选择 🐳 龙（`twin`）和 🍵 观众（`guest`）检查同名成员和旁听者的独立视角。
 
+正文中的提及会显示对应成员的头像，引用卡片会显示原发言人的头像。读屏时可通过成员 ID 区分同名的人。若一条消息同时提及两位同名成员，请在 `mentions` 中按他们在正文中出现的顺序填写 ID。
+
+「回到刚才」预览跳转前屏幕顶部的消息，包括条号、发言人和摘要。返回会恢复该条消息在屏幕上的位置。浏览、跳转和返回都不移动顺读书签。
+
 ## 常用命令
 
 | 命令 | 用途 |
@@ -25,7 +29,7 @@ npm start
 | `npm test` | 在独立目录运行消息、权限、重启和 MCP 测试 |
 | `npm run acceptance` | 运行隔离的 HTTP 验收场景，把结果写到 `evidence/` |
 | `npm run demo -- --record` | 在运行中的演示房间发送或重试第 90 条，记录 MCP 往返 |
-| `npm run test:ui` | 用 Playwright 在 390 × 844 视口检查页面并生成截图 |
+| `npm run test:ui` | 用 Playwright 在 390px 和 320px 宽的视口检查页面、读屏标签与返回位置，并生成截图 |
 
 仅网页自动化测试需要 Playwright。可先运行 `npm install --no-save --package-lock=false playwright` 和 `npx playwright install chromium`。已有 Chrome 时可用环境变量 `ROOM_CHROME` 指定浏览器可执行文件。
 
