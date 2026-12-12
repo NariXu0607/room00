@@ -145,3 +145,32 @@ test('旧快照合并同房历史座位进度，保留旧回执，不复活旧�
   assert.throws(() => restored.call('r1-dragon-1', 'send', input), { status: 403 })
   assert.deepEqual(restored.call(fresh.seat_id, 'send', input), sent)
 })
+
+test('旧版跨座重复发送的 90、91 都保留，查询与重试认回 90，不生成 92', t => {
+  const { db, options, call } = setup(t)
+  const key = { room_id: 'r1', client_message_id: 'night' }
+  const input = { ...key, text: '晚安', mentions: ['cat'] }
+  const first = call('send', input).message
+  db.leave(dragon)
+  const { seat_id } = db.join(dragon)
+  const second = db.call(seat_id, 'send', { ...input, client_message_id: 'other' }).message
+  const file = join(options.dir, 'room-state.json')
+  const legacy = JSON.parse(readFileSync(file))
+  for (const r of legacy.receipts) {
+    delete r.member_id
+    r.client_message_id = key.client_message_id
+  }
+  writeFileSync(file, JSON.stringify(legacy))
+  for (let i = 0; i < 2; i++) {
+    const restored = createDomain(options)
+    assert.deepEqual(restored.call(seat_id, 'send_status', key),
+      { status: 'sent', message_id: first.message_id, seq: 90 })
+    assert.deepEqual(restored.call(seat_id, 'send', input).message, first)
+    const page = restored.call(seat_id, 'messages', { room_id: 'r1', after_seq: 89 })
+    assert.deepEqual(page.messages.map(m => [m.seq, m.message_id]),
+      [[90, first.message_id], [91, second.message_id]])
+    const after = JSON.parse(readFileSync(file))
+    assert.deepEqual(after.notifications, legacy.notifications)
+    assert.deepEqual(after.notification_outbox, legacy.notification_outbox)
+  }
+})
