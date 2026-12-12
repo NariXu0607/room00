@@ -1,3 +1,4 @@
+import { delivery, reconcile } from './doorbell.mjs'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -86,6 +87,7 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
   function transact(operation) {
     const next = structuredClone(state)
     const result = operation(next)
+    reconcile(next, timestamp)
     save(file, next)
     state = next
     return structuredClone(result)
@@ -104,6 +106,9 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
     authorize('read_room')
     const chat = conversationAdapter({ state: snapshot, seats, actor, authorize, timestamp })
     switch (action) {
+      case 'bell_next':
+      case 'bell_receipt':
+        return delivery(snapshot, actor, authorize, args, action === 'bell_receipt', timestamp)
       case 'room': {
         fields(args, ['room_id'])
         const room = snapshot.rooms.find(r => r.room_id === actor.room_id)
@@ -129,7 +134,17 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
     change: args => transact(next => seatAdapter(next, timestamp).change(args)),
     call(seat_id, action, args) {
       const run = snapshot => dispatch(snapshot, seat_id, action, args)
-      if (['send', 'handle_notification', 'confirm'].includes(action)) return transact(run)
+      // Only a direct lookup of the target counts as an open, never list or quote.
+      if (action === 'message') {
+        const index = state.notification_outbox?.findIndex(n => n.recipient_seat_id === seat_id &&
+          n.room_id === args?.room_id && n.target_message_id === args?.message_id && !n.opened_at)
+        if (index >= 0) return transact(next => {
+          const result = run(next)
+          next.notification_outbox[index].opened_at = timestamp()
+          return result
+        })
+      }
+      if (['send', 'handle_notification', 'confirm', 'bell_receipt'].includes(action)) return transact(run)
       return structuredClone(run(state))
     }
   }

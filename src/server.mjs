@@ -1,3 +1,4 @@
+import { streams } from './doorbell.mjs'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -42,6 +43,7 @@ async function input(req) {
 }
 
 function handler(url, sessions, domain, close) {
+  const bells = streams(domain)
   const host = new URL(url).host
   return async (req, res) => {
     function json(status, data) {
@@ -72,16 +74,26 @@ function handler(url, sessions, domain, close) {
         }
         if (!manage.has(action)) fail(404, 'NOT_FOUND')
         const result = domain[action](await input(req))
+        bells.refresh()
         sessions.refresh(domain.seats())
         json(200, result ?? { ok: true })
         return
       }
       const identity = sessions.identify(token)
       if (!identity) fail(401, 'SESSION_EXPIRED')
+      if (action === 'bell' || action === 'bell_receipt') {
+        if (identity.mode !== 'mcp') fail(403, 'READ_ONLY')
+        const args = await input(req)
+        if (action === 'bell') return bells.connect(res, headers, identity.seat_id, args)
+        json(200, domain.call(identity.seat_id, action, args))
+        bells.refresh()
+        return
+      }
       if (!read.has(action) && !write.has(action)) fail(404, 'NOT_FOUND')
       if (identity.mode === 'web' && write.has(action)) fail(403, 'READ_ONLY')
       const args = await input(req)
       json(200, domain.call(identity.seat_id, action, args))
+      if (write.has(action)) bells.refresh()
     } catch (error) {
       if (Number.isInteger(error.status) && error.status >= 400 && error.status < 500) {
         json(error.status, { error: error.code })

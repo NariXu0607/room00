@@ -75,6 +75,15 @@ async function main([command = 'start', arg, room]) {
   }
   if (command === 'reset') return reset()
   if (command === 'links') return links()
+  if (command === 'bell') {
+    const { inbox, runBridge } = await import('./bridge.mjs')
+    const room_id = room || 'r1'
+    const print = frame => console.log(JSON.stringify(frame))
+    await runBridge({ ...localSession(arg || 'dragon', room_id), room_id,
+      ready: () => print({ type: 'ready', room_id }),
+      receive: inbox(dir, event => print({ type: 'wake', ...event })) })
+    return
+  }
   if (command === 'mcp') {
     const { url, token } = localSession(arg || 'dragon', room)
     process.env.ROOM_URL = url
@@ -98,7 +107,7 @@ async function main([command = 'start', arg, room]) {
     }
     return
   }
-  throw new Error('可用命令 start | stop | links | reset | join | leave | change | mcp')
+  throw new Error('可用命令 start | stop | links | reset | join | leave | change | mcp | bell')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

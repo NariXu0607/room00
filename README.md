@@ -50,6 +50,10 @@ npm start
 | `send` | 传 `client_message_id` 和文字或已登记的本地图片 ID，可用 `reply_to` 引用、`mentions` 提及成员 |
 | `confirm` | 传 `seq` 明确推进自己的顺读位置，过期确认不会倒退 |
 
+## 本机消息桥
+
+服务启动后，另开终端运行 `node src/local.mjs bell dragon r1`。收到 ready 后可在无网页时接收提及和回复。详见[消息桥与验收](docs/doorbell.md)。
+
 ## 本地数据和使用范围
 
 - `room.json` 和 `00.png` 是虚构的测试数据。程序导入时校验图片哈希。`r2` 仅用于检查跨房间访问。

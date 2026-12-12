@@ -1,3 +1,4 @@
+import { enqueue } from '../doorbell.mjs'
 import { randomUUID } from 'node:crypto'
 import { check, fields, isId } from './validation.mjs'
 
@@ -95,6 +96,14 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
       check(recipient && seats.can(id, room_id, 'read_room').ok, 'FORBIDDEN', 403)
       return recipient
     })
+    if (reply_to) {
+      const parent = original(reply_to)
+      const author = seats.active(parent.sender_id, room_id)
+      if (author && author.seat_id === parent.sender_seat_id && author.can_read &&
+          author.member_id !== member_id && !mentions.includes(author.member_id)) {
+        recipients.push(author)
+      }
+    }
     const message_id = randomUUID()
     state.messages.push({
       message_id, room_id, seq: last_seq + 1, sender_id: member_id, sender_seat_id: seat_id,
@@ -102,10 +111,13 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     })
     state.receipts.push({ room_id, seat_id, client_message_id, message_id })
     for (const recipient of recipients) {
-      state.notifications.push({
+      const notice = {
         notification_id: randomUUID(), room_id, recipient_id: recipient.member_id,
         recipient_seat_id: recipient.seat_id, target_message_id: message_id, handled: false
-      })
+      }
+      state.notifications.push(notice)
+      if (recipient.role === 'member' && recipient.member_id !== member_id)
+        enqueue(state, notice, state.messages.at(-1))
     }
     return { message: original(message_id) }
   }
