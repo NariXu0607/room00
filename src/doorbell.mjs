@@ -1,4 +1,5 @@
 import { check, fields, isId } from './adapters/validation.mjs'
+import { seatAdapter } from './adapters/seats.mjs'
 
 // Written in the same snapshot as the message, notification and retry receipt.
 // Old snapshots and imported notifications have no queued wakes.
@@ -16,32 +17,53 @@ export function enqueue(state, notice, message) {
     created_at, sender_id, status: recent.length >= limit ? 'limited' : 'pending' })
 }
 
+// The seat a bell was queued for must still hold it. seats.deliverable() is the
+// single rule; the member and room are checked too so a seat id cannot be reused.
+function deliverable(state, item, timestamp) {
+  const seat = state.seats.find(s => s.seat_id === item.recipient_seat_id)
+  if (!seat || seat.member_id !== item.recipient_id || seat.room_id !== item.room_id)
+    return { ok: false, reason: 'SEAT_INACTIVE' }
+  return seatAdapter(state, timestamp).deliverable(item.recipient_seat_id)
+}
+
 export function reconcile(state, timestamp) {
   const handled = new Set(state.notifications.filter(n => n.handled).map(n => n.notification_id))
   for (const item of state.notification_outbox ?? []) {
     if (handled.has(item.notification_id)) item.handled_at ??= timestamp()
     if (item.status !== 'pending') continue
-    const seat = state.seats.find(s => s.room_id === item.room_id &&
-      s.member_id === item.recipient_id && s.seat_id === item.recipient_seat_id && !s.left_at)
-    if (!seat) item.status = 'superseded'
-    else if (!seat.can_read || seat.role !== 'member') item.status = 'suppressed'
+    const result = deliverable(state, item, timestamp)
+    if (!result.ok && result.reason === 'SEAT_INACTIVE') item.status = 'superseded'
+    else if (!result.ok || !result.wake) item.status = 'suppressed'
     else if (item.handled_at)
       item.status = 'handled'
   }
 }
 
-export function delivery(state, actor, authorize, args, receipt, timestamp) {
+// mode: 'next' hands out the next bell, 'receipt' acknowledges one, and 'check'
+// lets the receiver confirm, with its current session, that a bell it already got
+// is still its to open. A wake frame can be on the wire when the seat is revoked;
+// hearing the bell is not the same as being allowed to open the letter.
+export function delivery(state, actor, authorize, args, mode, timestamp) {
+  const receipt = mode === 'receipt' || mode === 'check'
   fields(args, receipt ? ['room_id', 'notification_id'] : ['room_id'])
   check(actor.role === 'member', 'FORBIDDEN', 403)
   const mine = item => item.recipient_seat_id === actor.seat_id &&
     item.recipient_id === actor.member_id && item.room_id === actor.room_id
   const queue = state.notification_outbox ?? []
   if (receipt) check(isId(args.notification_id))
+  const live = row => { const r = deliverable(state, row, timestamp); return r.ok && r.wake }
   const item = queue.find(row => mine(row) && (receipt
-    ? row.notification_id === args.notification_id : row.status === 'pending'))
+    ? row.notification_id === args.notification_id : row.status === 'pending' && live(row)))
   if (receipt) check(item, 'NOTIFICATION_NOT_FOUND', 404)
   if (!item) return null
   authorize('read_message', { message_id: item.target_message_id })
+  if (mode === 'check') {
+    const result = deliverable(state, item, timestamp)
+    check(result.ok, result.reason, 403)
+    check(result.wake, 'FORBIDDEN', 403)
+    check(['pending', 'delivered'].includes(item.status), 'NOTIFICATION_STALE', 409)
+    return { ok: true, notification_id: item.notification_id }
+  }
   if (receipt) {
     if (item.status === 'pending') {
       item.status = 'delivered'

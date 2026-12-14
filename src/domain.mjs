@@ -129,7 +129,9 @@ export function createDomain({ dir, fixtureDir = join(import.meta.dirname, '..')
     switch (action) {
       case 'bell_next':
       case 'bell_receipt':
-        return delivery(snapshot, actor, authorize, args, action === 'bell_receipt', timestamp)
+      case 'bell_check':
+        return delivery(snapshot, actor, authorize, args,
+          { bell_next: 'next', bell_receipt: 'receipt', bell_check: 'check' }[action], timestamp)
       case 'room': {
         fields(args, ['room_id'])
         const room = snapshot.rooms.find(r => r.room_id === actor.room_id)

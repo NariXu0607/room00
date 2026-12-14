@@ -81,12 +81,12 @@ function handler(url, sessions, domain, close) {
       }
       const identity = sessions.identify(token)
       if (!identity) fail(401, 'SESSION_EXPIRED')
-      if (action === 'bell' || action === 'bell_receipt') {
+      if (action === 'bell' || action === 'bell_receipt' || action === 'bell_check') {
         if (identity.mode !== 'mcp') fail(403, 'READ_ONLY')
         const args = await input(req)
         if (action === 'bell') return bells.connect(res, headers, identity.seat_id, args)
         json(200, domain.call(identity.seat_id, action, args))
-        bells.refresh()
+        if (action === 'bell_receipt') bells.refresh()
         return
       }
       if (action === 'send_status' && identity.mode !== 'mcp') fail(403, 'READ_ONLY')

@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { start, fixtureDir } from './server.mjs'
 import { createDomain } from './domain.mjs'
-import { lockDirectory, readSessions } from './sessions.mjs'
+import { lockDirectory, readMemberSession, readSessions } from './sessions.mjs'
 
 const dir = resolve(process.env.ROOM_DIR || join(fixtureDir, '.local'))
 
@@ -15,7 +15,15 @@ function credentials() {
   return saved
 }
 
+// A member's own process reads only its own credential file. ROOM_SESSION_FILE lets
+// it run where sessions.json is not readable at all (another account or container).
 export function localSession(member, room = 'r1') {
+  const own = process.env.ROOM_SESSION_FILE || join(dir, 'members', room, member + '.json')
+  if (existsSync(own)) {
+    const saved = readMemberSession(own)
+    if (saved.member_id !== member || saved.room_id !== room) throw new Error('凭据文件不属于该成员。')
+    return { url: saved.url, token: saved.mcp }
+  }
   const { url, sessions } = credentials()
   const seat = sessions.find(s => s.member_id === member && s.room_id === room)
   if (!seat) throw new Error('该成员尚未入席。')
@@ -86,7 +94,8 @@ async function main([command = 'start', arg, room]) {
     const print = frame => console.log(JSON.stringify(frame))
     await runBridge({ ...localSession(arg || 'dragon', room_id), room_id,
       ready: () => print({ type: 'ready', room_id }),
-      receive: inbox(dir, event => print({ type: 'wake', ...event })) })
+      receive: inbox(dir, event => print({ type: 'wake', ...event }),
+        { room_id, member_id: arg || 'dragon' }) })
     return
   }
   if (command === 'mcp') {

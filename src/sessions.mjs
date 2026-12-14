@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import {
-  mkdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync
+  mkdirSync, existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
 
@@ -49,6 +49,37 @@ export function lockDirectory(dir) {
   return () => unlinkSync(path)
 }
 
+// One credential file per seated member: members/<room>/<member>.json, holding only
+// that member's own tokens. A bridge started with ROOM_SESSION_FILE pointing at it
+// never needs sessions.json, which also carries everyone else's tokens and admin.
+// Files for seats that are gone are removed so a stale token cannot be picked up.
+function writeMemberFiles(dir, url, entries) {
+  const root = join(dir, 'members')
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  const keep = new Set()
+  for (const { member_id, room_id, seat_id, web, mcp } of entries) {
+    const folder = join(root, room_id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const file = join(folder, member_id + '.json')
+    keep.add(file)
+    const tmp = file + '.tmp'
+    writeFileSync(tmp, JSON.stringify({ url, member_id, room_id, seat_id, web, mcp }, null, 2), { mode: 0o600 })
+    renameSync(tmp, file)
+  }
+  for (const room of readdirSync(root)) {
+    for (const name of readdirSync(join(root, room))) {
+      const file = join(root, room, name)
+      if (name.endsWith('.json') && !keep.has(file)) unlinkSync(file)
+    }
+  }
+}
+
+export function readMemberSession(file) {
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(saved.url)) throw new Error('仅允许本地服务。')
+  return saved
+}
+
 export function sessionStore(dir, url) {
   const path = join(dir, 'sessions.json')
   let entries = existsSync(path) ? readSessions(dir).sessions : []
@@ -71,6 +102,7 @@ export function sessionStore(dir, url) {
     const tmp = path + '.tmp'
     writeFileSync(tmp, JSON.stringify({ url, sessions: entries, admin }, null, 2), { mode: 0o600 })
     renameSync(tmp, path)
+    writeMemberFiles(dir, url, entries)
     writeFileSync(join(dir, 'entry.html'), entryPage(url, entries), { mode: 0o600 })
   }
 

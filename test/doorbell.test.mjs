@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -397,4 +397,130 @@ test('stdio: revoked during outage, no stale wake on restore, fresh reply still 
   fresh.ack(event.notification_id)
   await until(() => state().notification_outbox[1].status === 'delivered')
   assert.deepEqual(state().notification_outbox.map(row => row.status), ['suppressed', 'delivered'])
+})
+
+// Inkpaw's seating chart (Issue #4, P1 + P3). The cat and the dragon sit at one table,
+// the wolf sends three invitations with the same words, each a new message.
+// ① both hear it. ② goes out while the cat is outside: only the dragon hears it.
+// The cat reconnects and comes back in: ② is still nothing for the cat.
+// ③ after the cat is back: both hear it, so the door also lets the cat back in.
+test('座位表 ①②③: same words, new ids, cat out for ②, back for ③', { timeout: 12000 }, async t => {
+  const { api, state, bridge, session } = await setup(t)
+  const invite = (id, mentions) => ({ text: '缺一，来不来', mentions, client_message_id: id })
+  const cat = await bridge('cat')
+  const dragon = await bridge('dragon')
+
+  const one = (await api('wolf', 'send', invite('1', ['cat', 'dragon']))).message
+  await until(() => cat.events.length === 1 && dragon.events.length === 1)
+
+  const oldCat = session('cat').token
+  await api('admin', 'leave', { member_id: 'cat' })
+  // The server closes the cat's stream; reconnecting with the old session is refused below.
+  assert.equal(await cat.done, undefined)
+
+  // Naming someone who has left fails with the seat rule's own reason.
+  assert.deepEqual(await api('wolf', 'send', invite('2a', ['cat', 'dragon']), 403), { error: 'SEAT_INACTIVE' })
+  const two = (await api('wolf', 'send', invite('2', ['dragon']))).message
+  assert.notEqual(two.message_id, one.message_id)
+  await until(() => dragon.events.length === 2)
+  assert.equal(dragon.events[1].target_message_id, two.message_id)
+  assert.notEqual(dragon.events[1].notification_id, dragon.events[0].notification_id)
+
+  // The old session is gone: no bell, no list, no letter.
+  for (const action of ['bell', 'notifications', 'message', 'bell_check']) {
+    const res = await fetch(session('dragon').url + '/api/' + action, {
+      method: 'POST', headers: { authorization: 'Bearer ' + oldCat, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...room, message_id: two.message_id, notification_id: dragon.events[1].notification_id })
+    })
+    assert.equal(res.status, 401, action)
+    await res.body?.cancel()
+  }
+
+  await api('admin', 'join', { member_id: 'cat' })
+  const back = await bridge('cat')
+  await delay(150)
+  assert.deepEqual(back.events, [])
+  assert.deepEqual((await api('cat', 'notifications')).notifications, [])
+
+  const three = (await api('wolf', 'send', invite('3', ['cat', 'dragon']))).message
+  await until(() => back.events.length === 1 && dragon.events.length === 3)
+  assert.equal(back.events[0].target_message_id, three.message_id)
+  assert.deepEqual(cat.events.map(e => e.target_message_id), [one.message_id])
+
+  const catRows = () => state().notification_outbox.filter(n => n.recipient_id === 'cat')
+  await until(() => catRows().every(n => n.status === 'delivered'))
+  assert.deepEqual(catRows().map(n => [n.target_message_id, n.status]),
+    [[one.message_id, 'delivered'], [three.message_id, 'delivered']])
+  t.diagnostic('① cat+dragon, ② dragon only, cat back: ② empty, ③ cat+dragon')
+})
+
+// Issue #4, P2. A wake frame is already on the wire when the seat loses read access.
+// The receiver re-checks with its current session before saving or waking anyone.
+test('wake on the wire, read revoked before the receiver opens it: nothing saved, nobody woken', { timeout: 10000 }, async t => {
+  const { dir, api, state, bridge, session } = await setup(t)
+  const real = globalThis.fetch
+  let revoked = false
+  globalThis.fetch = async (url, options) => {
+    if (!revoked && String(url).endsWith('/api/bell_check')) {
+      revoked = true
+      const admin = readSessions(dir).admin
+      const res = await real(session('dragon').url + '/local/change', {
+        method: 'POST', headers: { authorization: 'Bearer ' + admin, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...room, member_id: 'dragon', can_read: false })
+      })
+      assert.equal(res.status, 200)
+      await res.json()
+    }
+    return real(url, options)
+  }
+  t.after(() => { globalThis.fetch = real })
+  const woken = []
+  const saved = inbox(dir, e => woken.push(e), { room_id: 'r1', member_id: 'dragon' })
+  const dragon = await bridge('dragon', saved)
+  await api('wolf', 'send', { text: '缺一', mentions: ['dragon'], client_message_id: 'race' })
+  await until(() => revoked)
+  await dragon.done
+  assert.deepEqual(woken, [])
+  assert.deepEqual(readdirSync(join(dir, 'bell-inbox', 'r1', 'dragon')), [])
+  assert.equal(state().notification_outbox[0].status, 'suppressed')
+})
+
+test('bell_check: only the current seat, only while it may still read', async t => {
+  const { api, state } = await setup(t)
+  await api('wolf', 'send', { text: '缺一', mentions: ['dragon'], client_message_id: 'c1' })
+  const { notification_id } = state().notification_outbox[0]
+  assert.deepEqual(await api('dragon', 'bell_check', { notification_id }), { ok: true, notification_id })
+  assert.deepEqual(await api('twin', 'bell_check', { notification_id }, 404), { error: 'NOTIFICATION_NOT_FOUND' })
+  await api('dragon', 'bell_check', { notification_id }, 403, 'web')
+  await api('admin', 'change', { member_id: 'dragon', can_read: false })
+  assert.deepEqual(await api('dragon', 'bell_check', { notification_id }, 403), { error: 'FORBIDDEN' })
+  await api('admin', 'change', { member_id: 'dragon', can_read: true })
+  await api('admin', 'leave', { member_id: 'dragon' })
+  await api('admin', 'join', { member_id: 'dragon' })
+  assert.deepEqual(await api('dragon', 'bell_check', { notification_id }, 404), { error: 'NOTIFICATION_NOT_FOUND' })
+})
+
+// Issue #4, P4. Each member's bridge can run from its own credential file and writes
+// to its own inbox folder; the shared sessions.json is not needed.
+test('own credential file and own inbox per member; gone seats lose their file', { timeout: 10000 }, async t => {
+  const { dir, api } = await setup(t)
+  const file = join(dir, 'members', 'r1', 'dragon.json')
+  const own = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.deepEqual(Object.keys(own).sort(), ['mcp', 'member_id', 'room_id', 'seat_id', 'url', 'web'])
+  assert.equal(own.member_id, 'dragon')
+  assert.ok(!JSON.stringify(own).includes(readSessions(dir).admin))
+  const events = []
+  const ctrl = new AbortController()
+  const ready = Promise.withResolvers()
+  const done = listen({ ...room, url: own.url, token: own.mcp, signal: ctrl.signal, ready: ready.resolve,
+    receive: inbox(dir, e => events.push(e), { room_id: 'r1', member_id: 'dragon' }) }).catch(e => e)
+  t.after(async () => { ctrl.abort(); await done })
+  await ready.promise
+  await api('wolf', 'send', { text: '缺一', mentions: ['dragon'], client_message_id: 'own' })
+  await until(() => events.length === 1)
+  assert.deepEqual(readdirSync(join(dir, 'bell-inbox', 'r1', 'dragon')), [events[0].notification_id + '.json'])
+  assert.throws(() => inbox(dir, () => {}, { room_id: 'r1', member_id: '../x' }), /INVALID_OWNER/)
+  await api('admin', 'leave', { member_id: 'dragon' })
+  assert.equal(existsSync(file), false)
 })

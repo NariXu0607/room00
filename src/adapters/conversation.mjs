@@ -109,17 +109,18 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
     if (reply_to) authorize('read_message', { message_id: reply_to })
     if (image_id) check(state.images.some(i => i.room_id === room_id && i.image_id === image_id),
       'FORBIDDEN', 403)
+    // One rule for who a mention or reply reaches: seats.recipient(). A mention of
+    // someone who has left fails with SEAT_INACTIVE instead of being silently dropped.
     const recipients = mentions.map(id => {
-      const recipient = seats.active(id, room_id)
-      check(recipient && seats.can(id, room_id, 'read_room').ok, 'FORBIDDEN', 403)
-      return recipient
+      const target = seats.recipient(id, room_id)
+      check(target.ok, target.reason, 403)
+      return { ...target, member_id: id }
     })
     if (reply_to) {
       const parent = original(reply_to)
-      const author = seats.active(parent.sender_id, room_id)
-      if (author && seats.can(parent.sender_id, room_id, 'read_room').ok &&
-          author.member_id !== member_id && !mentions.includes(author.member_id)) {
-        recipients.push(author)
+      const author = seats.recipient(parent.sender_id, room_id)
+      if (author.ok && parent.sender_id !== member_id && !mentions.includes(parent.sender_id)) {
+        recipients.push({ ...author, member_id: parent.sender_id })
       }
     }
     const message_id = randomUUID()
@@ -134,7 +135,7 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
         recipient_seat_id: recipient.seat_id, target_message_id: message_id, handled: false
       }
       state.notifications.push(notice)
-      if (recipient.role === 'member' && recipient.member_id !== member_id)
+      if (recipient.wake && recipient.member_id !== member_id)
         enqueue(state, notice, state.messages.at(-1))
     }
     return { message: original(message_id) }

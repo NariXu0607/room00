@@ -7,8 +7,11 @@ import { randomUUID } from 'node:crypto'
 
 // The local inbox is the durable receiver. Publish a complete file once,
 // including across retries after a lost HTTP receipt or a process restart.
-export function inbox(dir, emit) {
-  const root = join(dir, 'bell-inbox')
+// With an owner, each member gets its own folder: bell-inbox/<room>/<member>/.
+export function inbox(dir, emit, owner) {
+  if (owner && !(/^[\w-]+$/.test(owner.room_id) && /^[\w-]+$/.test(owner.member_id)))
+    throw Error('INVALID_OWNER')
+  const root = owner ? join(dir, 'bell-inbox', owner.room_id, owner.member_id) : join(dir, 'bell-inbox')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   return event => {
     if (!/^[a-f0-9-]{36}$/.test(event.notification_id)) throw Error('INVALID_EVENT')
@@ -43,6 +46,9 @@ export async function listen({ url, token, room_id, signal, ready, receive }) {
   }
   const response = await post('bell', {}, signal)
   const stream = Readable.fromWeb(response.body)
+  // Errors surface through the line iterator below; an abort during teardown must
+  // not also escape as an unhandled stream error.
+  stream.on('error', () => {})
   const lines = createInterface({ input: stream, crlfDelay: Infinity })
   try {
     for await (const line of lines) {
@@ -50,6 +56,17 @@ export async function listen({ url, token, room_id, signal, ready, receive }) {
       if (event.room_id !== room_id) throw Error('WRONG_ROOM')
       if (type === 'ready') { ready?.(); continue }
       if (type !== 'wake') throw Error('INVALID_FRAME')
+      // Re-check with the current session before anything is saved or anyone woken.
+      // A frame already on the wire when the seat was revoked stops here.
+      try {
+        const timeout = AbortSignal.timeout(5000)
+        const ok = await post('bell_check', { notification_id: event.notification_id },
+          signal ? AbortSignal.any([signal, timeout]) : timeout)
+        await ok.json()
+      } catch (error) {
+        if (error.status === 403 || error.status === 404 || error.status === 409) continue
+        throw error
+      }
       await receive(event)
       const timeout = AbortSignal.timeout(5000)
       const ack = await post('bell_receipt', { notification_id: event.notification_id },
