@@ -72,8 +72,13 @@ export function conversationAdapter({ state, seats, actor, authorize, timestamp 
   }
 
   function receiptFor(client_message_id) {
-    return state.receipts.find(r => r.room_id === room_id && r.member_id === member_id &&
-      r.client_message_id === client_message_id)
+    let first
+    for (const r of state.receipts) {
+      if (r.room_id !== room_id || r.member_id !== member_id ||
+          r.client_message_id !== client_message_id) continue
+      if (!first || original(r.message_id).seq < original(first.message_id).seq) first = r
+    }
+    return first
   }
 
   function sendStatus(args) {
